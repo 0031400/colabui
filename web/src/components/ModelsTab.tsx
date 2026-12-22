@@ -252,11 +252,26 @@ export default function ModelsTab({
               </h2>
               <div className="row field">
                 <div>
-                  <label>执行下载账号（免费 CPU）</label>
-                  <select value={dl.account} onChange={(e) => setDl({ ...dl, account: e.target.value })}>
+                  <label>{isUserMode ? '执行下载账号（免费 CPU）' : '执行下载账号'}</label>
+                  <select value={dl.account} onChange={(e) => setDl({ ...dl, account: e.target.value, sid: '' })}>
                     {accounts.map((a: any) => <option key={a.name} value={a.name}>{a.name}</option>)}
                   </select>
                 </div>
+                {!isUserMode && (
+                  <div>
+                    <label>指定会话（可选）</label>
+                    <select value={dl.sid || ''} onChange={(e) => setDl({ ...dl, sid: e.target.value })}>
+                      <option value="">自动临时 CPU（下载后销毁）</option>
+                      {((accounts.find((a: any) => a.name === dl.account)?.sessions) || [])
+                        .filter((s: any) => !s.orphan && s.agent_online)
+                        .map((s: any) => (
+                          <option key={s.name} value={s.name}>
+                            会话 {s.name} ({s.hardware}{s.telemetry?.disk_free_gb > 0 ? ` · 剩余 ${s.telemetry.disk_free_gb.toFixed(1)} GB` : ''})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
                 <div>
                   <label>存入目录</label>
                   <select value={dl.category} onChange={(e) => setDl({ ...dl, category: e.target.value })}>

@@ -43,6 +43,7 @@ type GenerateRequest struct {
 
 type DownloadModelRequest struct {
 	Account  string `json:"account"`
+	SID      string `json:"sid"`
 	Category string `json:"category"`
 	Filename string `json:"filename"`
 	URL      string `json:"url"`
@@ -539,13 +540,20 @@ func (jm *JobManager) StartDownloadModel(req DownloadModelRequest) (*Job, error)
 		return nil, fmt.Errorf("文件名非法")
 	}
 
+	sid := strings.TrimSpace(req.SID)
+	summary := fmt.Sprintf("离线拉取 %s/%s (%s CPU · Go Agent)", req.Category, req.Filename, req.Account)
+	hw := "CPU"
+	if sid != "" {
+		summary = fmt.Sprintf("离线拉取 %s/%s (%s/%s · Go Agent)", req.Category, req.Filename, req.Account, sid)
+		hw = "session:" + sid
+	}
 	j := &Job{
 		ID:        fmt.Sprintf("dl-%d", time.Now().UnixMilli()),
 		Type:      "download",
 		Account:   req.Account,
-		Hardware:  "CPU",
+		Hardware:  hw,
 		Status:    "running",
-		Summary:   fmt.Sprintf("离线拉取 %s/%s (%s CPU · Go Agent)", req.Category, req.Filename, req.Account),
+		Summary:   summary,
 		CreatedAt: time.Now().Format(time.RFC3339),
 	}
 	jm.mu.Lock()
@@ -565,29 +573,38 @@ func (jm *JobManager) executeDownload(j *Job, req DownloadModelRequest) {
 		jm.clearCancel(j.ID)
 	}()
 
-	session := "dl-worker"
+	session := strings.TrimSpace(req.SID)
+	reuseExisting := session != ""
+	if !reuseExisting {
+		session = "dl-worker"
+		jm.appendLog(j, fmt.Sprintf("=== 启动 %s 免费 CPU 容器执行离线下载 ===", req.Account))
+		if _, out, err := jm.colab.StartSession(ctx, req.Account, session, "CPU"); err != nil {
+			jm.appendLog(j, out)
+			jm.finish(j, "failed", "创建下载 CPU 容器失败: "+err.Error())
+			return
+		} else if out != "" {
+			jm.appendLog(j, out)
+		}
+		defer func() {
+			jm.appendLog(j, "=== 下载结束，自动释放 CPU 容器 ===")
+			_, _ = jm.colab.StopSession(context.Background(), req.Account, session)
+			jm.tunnels.RemoveTunnel(req.Account, session)
+		}()
 
-	jm.appendLog(j, fmt.Sprintf("=== 启动 %s 免费 CPU 容器执行离线下载 ===", req.Account))
-	if _, out, err := jm.colab.StartSession(ctx, req.Account, session, "CPU"); err != nil {
-		jm.appendLog(j, out)
-		jm.finish(j, "failed", "创建下载 CPU 容器失败: "+err.Error())
-		return
-	} else if out != "" {
-		jm.appendLog(j, out)
-	}
-	defer func() {
-		jm.appendLog(j, "=== 下载结束，自动释放 CPU 容器 ===")
-		_, _ = jm.colab.StopSession(context.Background(), req.Account, session)
-		jm.tunnels.RemoveTunnel(req.Account, session)
-	}()
-
-	jm.appendLog(j, "=== 部署 Go Agent (colab-agent) ===")
-	if _, err := jm.BootstrapAgent(ctx, req.Account, session, ""); err != nil {
-		jm.finish(j, "failed", err.Error())
-		return
+		jm.appendLog(j, "=== 部署 Go Agent (colab-agent) ===")
+		if _, err := jm.BootstrapAgent(ctx, req.Account, session, ""); err != nil {
+			jm.finish(j, "failed", err.Error())
+			return
+		}
+	} else {
+		jm.appendLog(j, fmt.Sprintf("=== 复用在线会话 %s/%s 执行离线下载 ===", req.Account, session))
 	}
 
 	key := req.Account + "/" + session
+	if reuseExisting && !jm.tunnels.IsConnected(key) {
+		jm.finish(j, "failed", "指定会话 Agent 未在线: "+key)
+		return
+	}
 	doneCh := make(chan AgentEvent, 1)
 	jm.tunnels.RegisterCmdHandler(j.ID, func(ev AgentEvent) {
 		switch ev.Type {

@@ -20,7 +20,7 @@ export default function AdminPanel({
   const [modelCatFilter, setModelCatFilter] = useState('all')
   const [modelSearch, setModelSearch] = useState('')
   const [busyMsg, setBusyMsg] = useState('')
-  const [dl, setDl] = useState({ account: 'acc1', category: 'checkpoints', filename: '', url: '', token: '' })
+  const [dl, setDl] = useState({ account: 'acc1', sid: '', category: 'checkpoints', filename: '', url: '', token: '' })
 
   const [renameTarget, setRenameTarget] = useState<any>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -70,10 +70,21 @@ export default function AdminPanel({
     ])
     const accList = accRes?.accounts || []
     setAccounts(accList)
-    if (accRes?.active_account) {
-      setDl((d) => ({ ...d, account: accRes.active_account }))
+    const flatOnline: any[] = []
+    for (const a of accList) {
+      for (const s of a.sessions || []) {
+        if (!s.orphan && s.agent_online) {
+          flatOnline.push({ account: a.name, sid: s.name, hardware: s.hardware || '' })
+        }
+      }
+    }
+    const preferred = flatOnline.find((x) => String(x.hardware).toUpperCase().includes('CPU')) || flatOnline[0]
+    if (preferred) {
+      setDl((d) => ({ ...d, account: preferred.account, sid: preferred.sid }))
+    } else if (accRes?.active_account) {
+      setDl((d) => ({ ...d, account: accRes.active_account, sid: '' }))
     } else if (accList.length > 0) {
-      setDl((d) => ({ ...d, account: accList[0].name }))
+      setDl((d) => ({ ...d, account: accList[0].name, sid: '' }))
     }
     if (mRes) setModels(mRes)
     if (qRes) setQuota(qRes)
@@ -250,6 +261,64 @@ export default function AdminPanel({
       </header>
 
       <main className="container" style={{ maxWidth: 1400, margin: '0 auto', padding: '20px 16px' }}>
+        <div className="card" style={{ marginBottom: 16 }}>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <h3 style={{ margin: 0 }}>主 Drive 账号会话</h3>
+            <button className="btn btn-sm" type="button" onClick={() => loadAll()}>刷新会话</button>
+          </div>
+          {(() => {
+            const allSessions: any[] = []
+            for (const a of accounts) {
+              for (const s of a.sessions || []) {
+                if (!s.orphan) allSessions.push({ account: a.name, ...s })
+              }
+            }
+            if (allSessions.length === 0) {
+              return <div style={{ fontSize: 13, color: 'var(--muted)' }}>当前主账号暂无活跃会话；离线下载将默认自动启动临时 CPU 容器，完成后自动销毁。</div>
+            }
+            return (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
+                {allSessions.map((s) => {
+                  const selected = dl.account === s.account && dl.sid === s.name
+                  return (
+                    <div
+                      key={`${s.account}/${s.name}`}
+                      className="session-card"
+                      style={{ borderColor: selected ? 'var(--accent)' : undefined }}
+                    >
+                      <div className="session-head">
+                        <div className="session-title">
+                          <span style={{ fontWeight: 600 }}>{s.account}/{s.name}</span>
+                          <span className="badge">{s.hardware}</span>
+                          <span className={`badge ${s.agent_online ? 'badge-green' : 'badge-amber'}`}>
+                            {s.agent_online ? 'Agent 在线' : '离线'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="session-meta" style={{ marginBottom: 8 }}>
+                        <span>
+                          {s.telemetry?.disk_free_gb > 0
+                            ? `剩余磁盘 ${s.telemetry.disk_free_gb.toFixed(1)} GB`
+                            : (s.agent_online ? '可用作上传会话' : '等待 Agent 上线')}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${selected ? 'btn-primary' : ''}`}
+                        style={{ width: '100%' }}
+                        disabled={!s.agent_online}
+                        onClick={() => setDl((d) => ({ ...d, account: s.account, sid: s.name }))}
+                      >
+                        {selected ? '已选为上传会话' : '设为上传会话'}
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            )
+          })()}
+        </div>
+
         <ModelsTab
           mode="admin"
           models={models}
