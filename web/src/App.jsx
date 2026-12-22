@@ -131,10 +131,11 @@ export default function App() {
 
   const [lightbox, setLightbox] = useState(null)
 
-  const refreshModelsAndQuota = useCallback(async () => {
+  const refreshModelsAndQuota = useCallback(async (force = true) => {
+    const qs = force ? '?refresh=1' : ''
     const [mRes, qRes] = await Promise.all([
-      api('/api/drive/models').catch(() => null),
-      api('/api/drive/quota').catch(() => null),
+      api(`/api/drive/models${qs}`).catch(() => null),
+      api(`/api/drive/quota${qs}`).catch(() => null),
     ])
     if (mRes) {
       setModels(mRes)
@@ -144,6 +145,52 @@ export default function App() {
       }
     }
     if (qRes) setQuota(qRes)
+  }, [])
+
+  const refreshQuotaOnly = useCallback(async () => {
+    setBusyMsg('正在刷新 Drive 配额...')
+    try {
+      const qRes = await api('/api/drive/quota?refresh=1')
+      if (qRes) setQuota(qRes)
+    } catch {}
+    finally {
+      setBusyMsg('')
+    }
+  }, [])
+
+  const refreshAllAccounts = useCallback(async () => {
+    setBusyMsg('正在刷新全部账号状态...')
+    try {
+      const res = await api('/api/accounts?refresh=1')
+      setAccounts(res.accounts || [])
+    } catch (err) {
+      alert(err.message)
+    } finally {
+      setBusyMsg('')
+    }
+  }, [])
+
+  const refreshSingleAccount = useCallback(async (accName) => {
+    setBusyMsg(`正在刷新 ${accName} 状态...`)
+    try {
+      const st = await api(`/api/accounts/${encodeURIComponent(accName)}/refresh`, { method: 'POST' })
+      setAccounts((prev) => prev.map((a) => (a.name === accName ? st : a)))
+    } catch (err) {
+      alert(err.message)
+    } finally {
+      setBusyMsg('')
+    }
+  }, [])
+
+  const refreshOutputsOnly = useCallback(async () => {
+    setBusyMsg('正在刷新成品图库...')
+    try {
+      const list = await api('/api/drive/outputs?refresh=1')
+      if (Array.isArray(list)) setOutputs(list)
+    } catch {}
+    finally {
+      setBusyMsg('')
+    }
   }, [])
 
   const loadSessionModels = useCallback(async (key) => {
@@ -694,8 +741,13 @@ export default function App() {
         <div className="brand">
           <span>ColabUI Studio</span>
           {quota && (
-            <span className="badge badge-green">
-              Drive 主仓: {fmtBytes(quota.used_bytes)} / {fmtBytes(quota.limit_bytes)}
+            <span
+              className="badge badge-green"
+              style={{ cursor: 'pointer' }}
+              title="点击单独刷新 Drive 主仓配额"
+              onClick={refreshQuotaOnly}
+            >
+              Drive 主仓: {fmtBytes(quota.used_bytes)} / {fmtBytes(quota.limit_bytes)} ↻
             </span>
           )}
           {busyMsg && <span className="badge badge-amber">{busyMsg}</span>}
@@ -713,7 +765,6 @@ export default function App() {
               </option>
             ))}
           </select>
-          <button className="btn btn-sm" onClick={() => loadAll(true)}>刷新状态</button>
           <button
             className="btn btn-sm"
             onClick={() => {
@@ -1225,15 +1276,17 @@ export default function App() {
 
         {tab === 'accounts' && (
           <div>
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16 }}>
+                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16, gap: 8, flexWrap: 'wrap' }}>
               <h2 style={{ margin: 0 }}>账号列表</h2>
-              <button
-                className="btn btn-primary"
-                style={{ flex: '0 0 auto' }}
-                onClick={() => { setOauthAcc(`acc${accounts.length + 1}`); setOauthUrl(''); setOauthCode(''); setOauthMsg(''); setOauthModal(true) }}
-              >
-                + 添加 / 重登 Google 账号
-              </button>
+              <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
+                <button className="btn btn-sm" onClick={refreshAllAccounts}>刷新全部账号</button>
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={() => { setOauthAcc(`acc${accounts.length + 1}`); setOauthUrl(''); setOauthCode(''); setOauthMsg(''); setOauthModal(true) }}
+                >
+                  + 添加 / 重登 Google 账号
+                </button>
+              </div>
             </div>
 
             {jobs.some((j) => j.type === 'comfy_start' && j.status === 'running') && (() => {
@@ -1261,6 +1314,7 @@ export default function App() {
                         {a.name === auth.activeAccount && <span className="badge badge-green">当前主力</span>}
                       </div>
                       <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
+                        <button className="btn btn-sm" onClick={() => refreshSingleAccount(a.name)}>刷新此号</button>
                         {a.name !== auth.activeAccount && (
                           <button className="btn btn-sm" onClick={() => onSwitchAccount(a.name)}>切换为此号</button>
                         )}
@@ -1270,6 +1324,7 @@ export default function App() {
 
                     <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 12 }}>
                       余额：{a.balance || '未知'} · 消耗：{a.usage_rate || '-'} · 活跃会话：{a.sessions?.length || 0} 个
+                      {a.updated_at && ` · 上次刷新：${fmtTime(a.updated_at)}`}
                     </div>
                     {a.error && <div className="err-text" style={{ marginBottom: 10 }}>{a.error}</div>}
 
@@ -1396,7 +1451,7 @@ export default function App() {
           <div>
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16 }}>
               <h2 style={{ margin: 0 }}>AI_Studio 成品图库（统一归档在 acc1 主仓）</h2>
-              <button className="btn btn-sm" style={{ flex: '0 0 auto' }} onClick={() => api('/api/drive/outputs').then(setOutputs)}>刷新图库</button>
+              <button className="btn btn-sm" style={{ flex: '0 0 auto' }} onClick={refreshOutputsOnly}>刷新图库</button>
             </div>
             <div className="gallery">
               {outputs.map((o) => (

@@ -197,21 +197,29 @@ def cmd_token():
     svc = build("drive", "v3", credentials=creds, cache_discovery=False)
     zip_id = ""
     zip_size = 0
+    wheels_id = ""
+    wheels_size = 0
     try:
         root_id = find_folder(svc, "root", "AI_Studio")
         env_id = find_folder(svc, root_id, "env") if root_id else None
         if env_id:
-            q = f"name = 'comfyui-fixed.zip' and '{env_id}' in parents and trashed = false"
-            files = svc.files().list(q=q, fields="files(id, size)", pageSize=5).execute().get("files", [])
-            if files:
-                zip_id = files[0]["id"]
-                zip_size = int(files[0].get("size", 0))
+            q = f"'{env_id}' in parents and trashed = false"
+            files = svc.files().list(q=q, fields="files(id, name, size)", pageSize=20).execute().get("files", [])
+            for f in files:
+                if f.get("name") == "comfyui-fixed.zip":
+                    zip_id = f["id"]
+                    zip_size = int(f.get("size", 0))
+                elif f.get("name") == "comfyui-wheels.tar.gz":
+                    wheels_id = f["id"]
+                    wheels_size = int(f.get("size", 0))
     except Exception:
         pass
     print(json.dumps({
         "access_token": creds.token,
         "env_comfyui_id": zip_id,
         "env_comfyui_size": zip_size,
+        "env_wheels_id": wheels_id,
+        "env_wheels_size": wheels_size,
     }))
 
 

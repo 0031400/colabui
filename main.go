@@ -53,20 +53,71 @@ func main() {
 	jobs := NewJobManager(baseDir, colab, drive, tunnels, auth)
 	syncQueue := NewSyncQueueManager(drive, tunnels)
 
-	// Recover Colab runtime state across all accounts immediately on startup
+	// Recover Colab runtime state & warm Drive cache immediately on startup
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		defer cancel()
 		accs, err := colab.ListAccounts(ctx, true)
 		if err != nil {
 			log.Printf("[recovery] failed to scan accounts: %v", err)
-			return
+		} else {
+			for _, a := range accs {
+				log.Printf("[recovery] account=%s has_token=%v balance=%q active_sessions=%d",
+					a.Name, a.HasToken, a.Balance, len(a.Sessions))
+			}
 		}
-		for _, a := range accs {
-			log.Printf("[recovery] account=%s has_token=%v balance=%q active_sessions=%d",
-				a.Name, a.HasToken, a.Balance, len(a.Sessions))
-		}
+		_, _ = drive.Quota(ctx, true)
+		_, _ = drive.Models(ctx, true)
+		_, _ = drive.Outputs(ctx, true)
+		log.Printf("[recovery] Drive cache warmed")
 	}()
+
+	enrichAccount := func(a *AccountStatus) {
+		seen := make(map[string]bool)
+		for j := range a.Sessions {
+			s := &a.Sessions[j]
+			if !s.Orphan && s.Name != "?" && s.Name != "" {
+				seen[s.Name] = true
+				key := a.Name + "/" + s.Name
+				s.AgentOnline = tunnels.IsConnected(key)
+				s.Telemetry = tunnels.GetTelemetry(key)
+				if s.Telemetry != nil {
+					s.ComfyRunning = s.Telemetry.ComfyRunning
+				} else {
+					s.ComfyRunning = colab.IsComfyRunning(a.Name, s.Name)
+				}
+				s.TunnelEnabled = tunnels.IsProxyEnabled(key)
+				s.TunnelConnected = s.TunnelEnabled && s.AgentOnline
+				s.ProxyPath = fmt.Sprintf("/comfyui/%s/%s/", a.Name, s.Name)
+			}
+		}
+		for _, tr := range tunnels.ListPublic() {
+			if tr.Account == a.Name && tr.Connected && !seen[tr.SID] {
+				hw := tr.Hardware
+				if hw == "" && tr.Telemetry != nil && tr.Telemetry.GPUName != "" {
+					hw = tr.Telemetry.GPUName
+				}
+				if hw == "" {
+					hw = "CPU"
+				}
+				comfyRun := false
+				if tr.Telemetry != nil {
+					comfyRun = tr.Telemetry.ComfyRunning
+				}
+				a.Sessions = append(a.Sessions, ColabSession{
+					Name:            tr.SID,
+					Endpoint:        "agent-connected",
+					Hardware:        hw,
+					AgentOnline:     true,
+					ComfyRunning:    comfyRun,
+					TunnelEnabled:   tr.ProxyEnabled,
+					TunnelConnected: tr.ProxyEnabled,
+					ProxyPath:       fmt.Sprintf("/comfyui/%s/%s/", tr.Account, tr.SID),
+					Telemetry:       tr.Telemetry,
+				})
+			}
+		}
+	}
 
 	mux := http.NewServeMux()
 
@@ -159,51 +210,7 @@ func main() {
 			return
 		}
 		for i := range list {
-			seen := make(map[string]bool)
-			for j := range list[i].Sessions {
-				s := &list[i].Sessions[j]
-				if !s.Orphan && s.Name != "?" && s.Name != "" {
-					seen[s.Name] = true
-					key := list[i].Name + "/" + s.Name
-					s.AgentOnline = tunnels.IsConnected(key)
-					s.Telemetry = tunnels.GetTelemetry(key)
-					if s.Telemetry != nil {
-						s.ComfyRunning = s.Telemetry.ComfyRunning
-					} else {
-						s.ComfyRunning = colab.IsComfyRunning(list[i].Name, s.Name)
-					}
-					s.TunnelEnabled = tunnels.IsProxyEnabled(key)
-					s.TunnelConnected = s.TunnelEnabled && s.AgentOnline
-					s.ProxyPath = fmt.Sprintf("/comfyui/%s/%s/", list[i].Name, s.Name)
-				}
-			}
-			// Synthesize any live connected Go Agent session if colab cache hasn't refreshed yet
-			for _, tr := range tunnels.ListPublic() {
-				if tr.Account == list[i].Name && tr.Connected && !seen[tr.SID] {
-					hw := tr.Hardware
-					if hw == "" && tr.Telemetry != nil && tr.Telemetry.GPUName != "" {
-						hw = tr.Telemetry.GPUName
-					}
-					if hw == "" {
-						hw = "CPU"
-					}
-					comfyRun := false
-					if tr.Telemetry != nil {
-						comfyRun = tr.Telemetry.ComfyRunning
-					}
-					list[i].Sessions = append(list[i].Sessions, ColabSession{
-						Name:            tr.SID,
-						Endpoint:        "agent-connected",
-						Hardware:        hw,
-						AgentOnline:     true,
-						ComfyRunning:    comfyRun,
-						TunnelEnabled:   tr.ProxyEnabled,
-						TunnelConnected: tr.ProxyEnabled,
-						ProxyPath:       fmt.Sprintf("/comfyui/%s/%s/", tr.Account, tr.SID),
-						Telemetry:       tr.Telemetry,
-					})
-				}
-			}
+			enrichAccount(&list[i])
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"active_account": auth.Config().ActiveAccount,
@@ -234,6 +241,7 @@ func main() {
 	mux.HandleFunc("POST /api/accounts/{name}/refresh", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		st := colab.RefreshAccount(r.Context(), name)
+		enrichAccount(&st)
 		writeJSON(w, http.StatusOK, st)
 	}))
 
@@ -485,9 +493,10 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st})
 	}))
 
-	// Drive routes
+	// Drive routes (in-memory cached by default; pass ?refresh=1 to force live fetch)
 	mux.HandleFunc("GET /api/drive/quota", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := drive.Quota(r.Context())
+		force := r.URL.Query().Get("refresh") == "1"
+		raw, err := drive.Quota(r.Context(), force)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
@@ -497,7 +506,8 @@ func main() {
 	}))
 
 	mux.HandleFunc("GET /api/drive/models", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := drive.Models(r.Context())
+		force := r.URL.Query().Get("refresh") == "1"
+		raw, err := drive.Models(r.Context(), force)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
@@ -554,7 +564,8 @@ func main() {
 	}))
 
 	mux.HandleFunc("GET /api/drive/outputs", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := drive.Outputs(r.Context())
+		force := r.URL.Query().Get("refresh") == "1"
+		raw, err := drive.Outputs(r.Context(), force)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return

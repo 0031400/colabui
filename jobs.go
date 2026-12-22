@@ -281,6 +281,7 @@ if os.path.exists("/content/.drive_token.json"):
 		return
 	}
 	jm.colab.RefreshAccount(context.Background(), req.Account)
+	jm.drive.InvalidateOutputs()
 	jm.finish(j, "succeeded", "")
 }
 
@@ -358,6 +359,7 @@ if os.path.exists("/content/.drive_token.json"):
 		jm.finish(j, "failed", "离线拉取失败，请检查链接或 Token")
 		return
 	}
+	jm.drive.InvalidateModels()
 	jm.finish(j, "succeeded", "")
 }
 
@@ -702,10 +704,12 @@ func (jm *JobManager) StartSessionComfyUI(acc, sid, checkpoint, fallbackPublicUR
 
 		jm.appendLog(j, "=== 通过 Go Agent 下发 ComfyUI 启动指令 ===")
 		payload := map[string]any{
-			"action":         "start_comfyui",
-			"access_token":   tokInfo.AccessToken,
-			"comfy_zip_id":   tokInfo.EnvComfyUIID,
-			"comfy_zip_size": tokInfo.EnvComfyUISize,
+			"action":            "start_comfyui",
+			"access_token":      tokInfo.AccessToken,
+			"comfy_zip_id":      tokInfo.EnvComfyUIID,
+			"comfy_zip_size":    tokInfo.EnvComfyUISize,
+			"comfy_wheels_id":   tokInfo.EnvWheelsID,
+			"comfy_wheels_size": tokInfo.EnvWheelsSize,
 		}
 		if err := jm.tunnels.SendCommand(key, j.ID, payload); err != nil {
 			jm.finish(j, "failed", err.Error())

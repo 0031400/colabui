@@ -65,15 +65,17 @@ func authQuery() string {
 }
 
 type CommandPayload struct {
-	Action      string `json:"action"` // exec | start_comfyui | stop_comfyui | sync_model | list_models | delete_model
-	Script      string `json:"script,omitempty"`
-	AccessToken string `json:"access_token,omitempty"`
-	FileID      string `json:"file_id,omitempty"`
-	Category    string `json:"category,omitempty"`
-	Filename    string `json:"filename,omitempty"`
-	TotalBytes  int64  `json:"total_bytes,omitempty"`
-	ComfyZipID  string `json:"comfy_zip_id,omitempty"`
-	ComfyZipSz  int64  `json:"comfy_zip_size,omitempty"`
+	Action        string `json:"action"` // exec | start_comfyui | stop_comfyui | sync_model | list_models | delete_model
+	Script        string `json:"script,omitempty"`
+	AccessToken   string `json:"access_token,omitempty"`
+	FileID        string `json:"file_id,omitempty"`
+	Category      string `json:"category,omitempty"`
+	Filename      string `json:"filename,omitempty"`
+	TotalBytes    int64  `json:"total_bytes,omitempty"`
+	ComfyZipID    string `json:"comfy_zip_id,omitempty"`
+	ComfyZipSz    int64  `json:"comfy_zip_size,omitempty"`
+	ComfyWheelsID string `json:"comfy_wheels_id,omitempty"`
+	ComfyWheelsSz int64  `json:"comfy_wheels_size,omitempty"`
 }
 
 type AgentEvent struct {
@@ -523,14 +525,40 @@ func runStartComfyUI(ctx context.Context, cmdID string, p CommandPayload) {
 				keep = append(keep, line)
 			}
 			_ = os.WriteFile("/tmp/comfy_reqs.txt", []byte(strings.Join(keep, "\n")+"\n"), 0644)
-			logLine(fmt.Sprintf("正在安装 %d 个增量依赖（跳过已预装的 PyTorch）...", len(keep)))
-			pipCmd := exec.CommandContext(ctx, "python3", "-m", "pip", "install", "-q", "-r", "/tmp/comfy_reqs.txt")
-			pipCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-			out, err := pipCmd.CombinedOutput()
-			if err != nil {
-				logLine(string(out))
-				postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: "安装依赖失败: " + err.Error()})
-				return
+			installedOffline := false
+			if p.ComfyWheelsID != "" && p.AccessToken != "" {
+				logLine("从 Google Drive 主仓拉取离线依赖包 comfyui-wheels.tar.gz ...")
+				wTar := "/tmp/comfyui-wheels.tar.gz"
+				if wErr := downloadDriveFile(ctx, p.AccessToken, p.ComfyWheelsID, wTar, p.ComfyWheelsSz, nil); wErr == nil {
+					_ = os.RemoveAll("/tmp/comfy_wheels_pkg")
+					_ = os.MkdirAll("/tmp/comfy_wheels_pkg", 0755)
+					if tErr := exec.CommandContext(ctx, "tar", "-xzf", wTar, "-C", "/tmp/comfy_wheels_pkg").Run(); tErr == nil {
+						logLine(fmt.Sprintf("正在离线安装 %d 个增量依赖（零 PyPI 外网请求）...", len(keep)))
+						pipOff := exec.CommandContext(ctx, "python3", "-m", "pip", "install", "-q", "--no-index", "--find-links", "/tmp/comfy_wheels_pkg/wheels", "-r", "/tmp/comfy_reqs.txt")
+						pipOff.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+						if out, pErr := pipOff.CombinedOutput(); pErr == nil {
+							installedOffline = true
+							logLine("离线依赖安装完成！")
+						} else {
+							logLine("离线安装未完全匹配，自动回退在线补全: " + strings.TrimSpace(string(out)))
+						}
+					}
+					_ = os.Remove(wTar)
+					_ = os.RemoveAll("/tmp/comfy_wheels_pkg")
+				} else {
+					logLine("拉取离线依赖包失败，回退在线安装: " + wErr.Error())
+				}
+			}
+			if !installedOffline {
+				logLine(fmt.Sprintf("正在在线安装 %d 个增量依赖（跳过已预装的 PyTorch）...", len(keep)))
+				pipCmd := exec.CommandContext(ctx, "python3", "-m", "pip", "install", "-q", "-r", "/tmp/comfy_reqs.txt")
+				pipCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+				out, err := pipCmd.CombinedOutput()
+				if err != nil {
+					logLine(string(out))
+					postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: "安装依赖失败: " + err.Error()})
+					return
+				}
 			}
 		}
 	} else {

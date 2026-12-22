@@ -9,12 +9,18 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
 type DriveManager struct {
 	baseDir  string
 	cacheDir string
+
+	mu           sync.RWMutex
+	quotaCache   json.RawMessage
+	modelsCache  json.RawMessage
+	outputsCache json.RawMessage
 }
 
 var validDriveIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,128}$`)
@@ -38,18 +44,62 @@ func (d *DriveManager) runDriveAPI(ctx context.Context, args ...string) ([]byte,
 	return out, nil
 }
 
-func (d *DriveManager) Quota(ctx context.Context) (json.RawMessage, error) {
+func (d *DriveManager) InvalidateModels() {
+	d.mu.Lock()
+	d.modelsCache = nil
+	d.quotaCache = nil
+	d.mu.Unlock()
+}
+
+func (d *DriveManager) InvalidateOutputs() {
+	d.mu.Lock()
+	d.outputsCache = nil
+	d.quotaCache = nil
+	d.mu.Unlock()
+}
+
+func (d *DriveManager) Quota(ctx context.Context, force bool) (json.RawMessage, error) {
+	if !force {
+		d.mu.RLock()
+		cached := d.quotaCache
+		d.mu.RUnlock()
+		if len(cached) > 0 {
+			return cached, nil
+		}
+	}
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	b, err := d.runDriveAPI(c, "quota")
-	return json.RawMessage(b), err
+	if err != nil {
+		return nil, err
+	}
+	raw := json.RawMessage(b)
+	d.mu.Lock()
+	d.quotaCache = raw
+	d.mu.Unlock()
+	return raw, nil
 }
 
-func (d *DriveManager) Models(ctx context.Context) (json.RawMessage, error) {
+func (d *DriveManager) Models(ctx context.Context, force bool) (json.RawMessage, error) {
+	if !force {
+		d.mu.RLock()
+		cached := d.modelsCache
+		d.mu.RUnlock()
+		if len(cached) > 0 {
+			return cached, nil
+		}
+	}
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	b, err := d.runDriveAPI(c, "models")
-	return json.RawMessage(b), err
+	if err != nil {
+		return nil, err
+	}
+	raw := json.RawMessage(b)
+	d.mu.Lock()
+	d.modelsCache = raw
+	d.mu.Unlock()
+	return raw, nil
 }
 
 func (d *DriveManager) RenameFile(ctx context.Context, fileID, newName string) (json.RawMessage, error) {
@@ -63,6 +113,9 @@ func (d *DriveManager) RenameFile(ctx context.Context, fileID, newName string) (
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	b, err := d.runDriveAPI(c, "rename", fileID, newName)
+	if err == nil {
+		d.InvalidateModels()
+	}
 	return json.RawMessage(b), err
 }
 
@@ -73,6 +126,9 @@ func (d *DriveManager) MoveModel(ctx context.Context, fileID, category string) (
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	b, err := d.runDriveAPI(c, "move", fileID, strings.TrimSpace(category))
+	if err == nil {
+		d.InvalidateModels()
+	}
 	return json.RawMessage(b), err
 }
 
@@ -85,15 +141,31 @@ func (d *DriveManager) DeleteFile(ctx context.Context, fileID string) (json.RawM
 	b, err := d.runDriveAPI(c, "delete", fileID)
 	if err == nil {
 		_ = os.Remove(filepath.Join(d.cacheDir, fileID))
+		d.InvalidateModels()
 	}
 	return json.RawMessage(b), err
 }
 
-func (d *DriveManager) Outputs(ctx context.Context) (json.RawMessage, error) {
+func (d *DriveManager) Outputs(ctx context.Context, force bool) (json.RawMessage, error) {
+	if !force {
+		d.mu.RLock()
+		cached := d.outputsCache
+		d.mu.RUnlock()
+		if len(cached) > 0 {
+			return cached, nil
+		}
+	}
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	b, err := d.runDriveAPI(c, "outputs")
-	return json.RawMessage(b), err
+	if err != nil {
+		return nil, err
+	}
+	raw := json.RawMessage(b)
+	d.mu.Lock()
+	d.outputsCache = raw
+	d.mu.Unlock()
+	return raw, nil
 }
 
 func (d *DriveManager) CachedFile(ctx context.Context, fileID string) (string, error) {
@@ -116,6 +188,8 @@ type DriveTokenInfo struct {
 	AccessToken    string `json:"access_token"`
 	EnvComfyUIID   string `json:"env_comfyui_id"`
 	EnvComfyUISize int64  `json:"env_comfyui_size"`
+	EnvWheelsID    string `json:"env_wheels_id"`
+	EnvWheelsSize  int64  `json:"env_wheels_size"`
 }
 
 func (d *DriveManager) AccessTokenAndComfyZip(ctx context.Context) (*DriveTokenInfo, error) {
