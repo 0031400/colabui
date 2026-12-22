@@ -61,6 +61,7 @@ func main() {
 		}
 	}
 	googleAuth := NewGoogleAuthHandler(auth, dbStore)
+	userAccounts := NewUserAccountHandler(auth, dbStore, googleAuth)
 
 	colab := NewColabManager(baseDir)
 	drive := NewDriveManager(baseDir)
@@ -164,8 +165,15 @@ func main() {
 	mux.HandleFunc("POST /api/auth/logout", auth.HandleLogout)
 	mux.HandleFunc("GET /api/auth/me", auth.HandleMe)
 	mux.HandleFunc("GET /auth/google/login", googleAuth.HandleLogin)
+	mux.HandleFunc("GET /auth/google/bind-drive", googleAuth.HandleBindDrive)
 	mux.HandleFunc("GET /auth/google/callback", googleAuth.HandleCallback)
 	mux.HandleFunc("POST /api/auth/delete-account", googleAuth.HandleDeleteAccount)
+	mux.HandleFunc("GET /api/user/accounts", userAccounts.HandleList)
+	mux.HandleFunc("POST /api/user/accounts/colab/start", userAccounts.HandleStartColabBind)
+	mux.HandleFunc("POST /api/user/accounts/colab/complete", userAccounts.HandleCompleteColabBind)
+	mux.HandleFunc("POST /api/user/accounts/{id}/{kind}/unbind", userAccounts.HandleUnbind)
+	mux.HandleFunc("DELETE /api/user/accounts/{id}", userAccounts.HandleDeleteSubAccount)
+	mux.HandleFunc("PUT /api/user/storage", userAccounts.HandleSaveStorage)
 	mux.HandleFunc("POST /api/auth/password", auth.RequireAuth(auth.HandleChangePassword))
 
 	// Config routes (public_url for reverse tunnel)

@@ -415,3 +415,196 @@ func (s *DBStore) DeleteUserCascade(ctx context.Context, uid int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, uid)
 	return err
 }
+
+type UserStorageSettings struct {
+	UserID            int64  `json:"user_id"`
+	StorageAccountID  *int64 `json:"storage_account_id"`
+	RootFolderID      string `json:"root_folder_id"`
+	RootFolderPath    string `json:"root_folder_path"`
+	OutputsSubpath    string `json:"outputs_subpath"`
+	WorkflowsSubpath  string `json:"workflows_subpath"`
+	TranscriptsSubpath string `json:"transcripts_subpath"`
+	AutoSyncOutputs   bool   `json:"auto_sync_outputs"`
+}
+
+func (s *DBStore) GetGoogleAccountByID(ctx context.Context, ownerID, accID int64) (*GoogleAccountRecord, error) {
+	var r GoogleAccountRecord
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, owner_user_id, google_sub, alias, email, is_primary,
+		       colab_bound, COALESCE(colab_token_enc, ''), colab_updated_at,
+		       drive_bound, COALESCE(drive_token_enc, ''), drive_updated_at,
+		       created_at, updated_at
+		FROM google_accounts WHERE id = ? AND owner_user_id = ?`, accID, ownerID).Scan(
+		&r.ID, &r.OwnerUserID, &r.GoogleSub, &r.Alias, &r.Email, &r.IsPrimary,
+		&r.ColabBound, &r.ColabTokenEnc, &r.ColabUpdated,
+		&r.DriveBound, &r.DriveTokenEnc, &r.DriveUpdated,
+		&r.CreatedAt, &r.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// UpsertBoundGoogleAccount enforces global google_sub exclusivity:
+// - If google_sub is already owned by another user -> ErrAccountAlreadyBound
+// - If google_sub is already owned by ownerID -> updates colab or drive token on that row
+// - Otherwise inserts a new sub-account (is_primary=0) under ownerID
+func (s *DBStore) UpsertBoundGoogleAccount(ctx context.Context, ownerID int64, sub, email, alias, bindKind, tokenEnc string) (*GoogleAccountRecord, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existingID, existingOwner int64
+	err = tx.QueryRowContext(ctx, `SELECT id, owner_user_id FROM google_accounts WHERE google_sub = ? FOR UPDATE`, sub).
+		Scan(&existingID, &existingOwner)
+	if err == nil {
+		if existingOwner != ownerID {
+			return nil, ErrAccountAlreadyBound
+		}
+		if bindKind == "colab" {
+			_, err = tx.ExecContext(ctx,
+				`UPDATE google_accounts SET email=?, colab_bound=1, colab_token_enc=?, colab_updated_at=NOW() WHERE id=?`,
+				email, tokenEnc, existingID)
+		} else {
+			_, err = tx.ExecContext(ctx,
+				`UPDATE google_accounts SET email=?, drive_bound=1, drive_token_enc=?, drive_updated_at=NOW() WHERE id=?`,
+				email, tokenEnc, existingID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return s.GetGoogleAccountByID(ctx, ownerID, existingID)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+
+	// Pick unique alias under ownerID
+	alias = strings.TrimSpace(alias)
+	if alias == "" {
+		alias = "alt"
+	}
+	finalAlias := alias
+	for i := 1; i <= 50; i++ {
+		var cnt int
+		if tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM google_accounts WHERE owner_user_id=? AND alias=?`, ownerID, finalAlias).Scan(&cnt) == nil && cnt == 0 {
+			break
+		}
+		finalAlias = fmt.Sprintf("%s%d", alias, i)
+	}
+
+	var res sql.Result
+	if bindKind == "colab" {
+		res, err = tx.ExecContext(ctx, `
+			INSERT INTO google_accounts (owner_user_id, google_sub, alias, email, is_primary, colab_bound, colab_token_enc, colab_updated_at)
+			VALUES (?, ?, ?, ?, 0, 1, ?, NOW())`, ownerID, sub, finalAlias, email, tokenEnc)
+	} else {
+		res, err = tx.ExecContext(ctx, `
+			INSERT INTO google_accounts (owner_user_id, google_sub, alias, email, is_primary, drive_bound, drive_token_enc, drive_updated_at)
+			VALUES (?, ?, ?, ?, 0, 1, ?, NOW())`, ownerID, sub, finalAlias, email, tokenEnc)
+	}
+	if err != nil {
+		return nil, err
+	}
+	newID, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetGoogleAccountByID(ctx, ownerID, newID)
+}
+
+func (s *DBStore) ClearAccountBinding(ctx context.Context, ownerID, accID int64, bindKind string) error {
+	if bindKind == "colab" {
+		_, err := s.db.ExecContext(ctx,
+			`UPDATE google_accounts SET colab_bound=0, colab_token_enc=NULL, colab_updated_at=NULL WHERE id=? AND owner_user_id=?`,
+			accID, ownerID)
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE google_accounts SET drive_bound=0, drive_token_enc=NULL, drive_updated_at=NULL WHERE id=? AND owner_user_id=?`,
+		accID, ownerID); err != nil {
+		return err
+	}
+	_, _ = tx.ExecContext(ctx,
+		`UPDATE user_storage_settings SET storage_account_id=NULL, root_folder_id='' WHERE user_id=? AND storage_account_id=?`,
+		ownerID, accID)
+	return tx.Commit()
+}
+
+func (s *DBStore) DeleteSubAccount(ctx context.Context, ownerID, accID int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM google_accounts WHERE id=? AND owner_user_id=? AND is_primary=0`, accID, ownerID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return errors.New("主登录账号不能作为小号删除（如需彻底注销请使用“注销账号”）")
+	}
+	return nil
+}
+
+func (s *DBStore) GetUserStorageSettings(ctx context.Context, uid int64) (*UserStorageSettings, error) {
+	var st UserStorageSettings
+	var accID sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT user_id, storage_account_id, root_folder_id, root_folder_path,
+		       outputs_subpath, workflows_subpath, transcripts_subpath, auto_sync_outputs
+		FROM user_storage_settings WHERE user_id=?`, uid).Scan(
+		&st.UserID, &accID, &st.RootFolderID, &st.RootFolderPath,
+		&st.OutputsSubpath, &st.WorkflowsSubpath, &st.TranscriptsSubpath, &st.AutoSyncOutputs,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		_, _ = s.db.ExecContext(ctx, `INSERT IGNORE INTO user_storage_settings (user_id) VALUES (?)`, uid)
+		return &UserStorageSettings{
+			UserID:             uid,
+			RootFolderPath:     "ColabUI",
+			OutputsSubpath:     "outputs",
+			WorkflowsSubpath:   "workflows",
+			TranscriptsSubpath: "transcripts",
+			AutoSyncOutputs:    true,
+		}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if accID.Valid {
+		v := accID.Int64
+		st.StorageAccountID = &v
+	}
+	return &st, nil
+}
+
+func (s *DBStore) SaveUserStorageSettings(ctx context.Context, st *UserStorageSettings) error {
+	var accID any
+	if st.StorageAccountID != nil && *st.StorageAccountID > 0 {
+		accID = *st.StorageAccountID
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO user_storage_settings
+			(user_id, storage_account_id, root_folder_id, root_folder_path, outputs_subpath, workflows_subpath, transcripts_subpath, auto_sync_outputs)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON DUPLICATE KEY UPDATE
+			storage_account_id=VALUES(storage_account_id),
+			root_folder_id=VALUES(root_folder_id),
+			root_folder_path=VALUES(root_folder_path),
+			outputs_subpath=VALUES(outputs_subpath),
+			workflows_subpath=VALUES(workflows_subpath),
+			transcripts_subpath=VALUES(transcripts_subpath),
+			auto_sync_outputs=VALUES(auto_sync_outputs)`,
+		st.UserID, accID, st.RootFolderID, st.RootFolderPath,
+		st.OutputsSubpath, st.WorkflowsSubpath, st.TranscriptsSubpath, st.AutoSyncOutputs)
+	return err
+}
