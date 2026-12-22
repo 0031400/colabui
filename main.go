@@ -196,6 +196,17 @@ func main() {
 		}
 		writeJSON(w, http.StatusOK, res)
 	})
+	mux.HandleFunc("GET /api/whisper/drive-assets", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		res, err := drive.WhisperAssetsForAgent(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"models": res.Models,
+			"wheels": res.Wheels,
+		})
+	}))
 	mux.HandleFunc("POST /api/agent/whisper/upload-target", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)

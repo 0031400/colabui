@@ -557,3 +557,41 @@ func runWhisperTranscribe(ctx context.Context, cmdID string, p CommandPayload) {
 		},
 	})
 }
+
+func runWhisperSetup(ctx context.Context, cmdID string, p CommandPayload) {
+	assets, err := fetchWhisperAssets(ctx)
+	if err != nil {
+		postEvent(cmdID, AgentEvent{Type: "log", Log: "读取 Drive Whisper 缓存列表失败（将回退在线下载并尝试回传 Drive）: " + err.Error()})
+	}
+
+	if p.InstallDeps {
+		postEvent(cmdID, AgentEvent{Type: "progress", Percent: 10, Log: "正在准备 faster-whisper + yt-dlp 环境..."})
+		if err := ensureWhisperDepsFromDrive(ctx, cmdID, assets, true); err != nil {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: err.Error()})
+			return
+		}
+		// Refresh assets so newly uploaded wheels show up
+		if assets == nil {
+			assets, _ = fetchWhisperAssets(ctx)
+		}
+	}
+
+	modelName := strings.TrimSpace(p.Model)
+	if modelName != "" {
+		postEvent(cmdID, AgentEvent{Type: "progress", Percent: 50, Log: fmt.Sprintf("正在准备模型 %s...", modelName)})
+		if _, err := ensureWhisperModelFromDrive(ctx, cmdID, assets, modelName); err != nil {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: err.Error()})
+			return
+		}
+	}
+
+	postEvent(cmdID, AgentEvent{
+		Type:    "done",
+		OK:      true,
+		Percent: 100,
+		Data: map[string]any{
+			"install_deps": p.InstallDeps,
+			"model":        modelName,
+		},
+	})
+}

@@ -22,8 +22,9 @@ var validWhisperIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 type WhisperTask struct {
 	ID            string  `json:"id"`
 	Title         string  `json:"title"`
-	SourceType    string  `json:"source_type"` // upload | url
+	SourceType    string  `json:"source_type"` // upload | url | setup
 	SourceValue   string  `json:"source_value"`
+	InstallDeps   bool    `json:"install_deps,omitempty"`
 	Filename      string  `json:"filename,omitempty"`
 	FileSize      int64   `json:"file_size,omitempty"`
 	Account       string  `json:"account"`
@@ -262,8 +263,12 @@ func (wm *WhisperManager) runTask(id string) {
 	t.Status = "running"
 	t.Stage = "正在派发到 Colab"
 	t.UpdatedAt = time.Now().Format(time.RFC3339)
+	action := "whisper_transcribe"
+	if t.SourceType == "setup" {
+		action = "whisper_setup"
+	}
 	payload := map[string]any{
-		"action":         "whisper_transcribe",
+		"action":         action,
 		"task_id":        t.ID,
 		"source_type":    t.SourceType,
 		"url":            t.SourceValue,
@@ -273,6 +278,7 @@ func (wm *WhisperManager) runTask(id string) {
 		"language":       t.Language,
 		"vad_filter":     t.VADFilter,
 		"initial_prompt": t.InitialPrompt,
+		"install_deps":   t.InstallDeps,
 	}
 	wm.saveTasksLocked()
 	wm.mu.Unlock()
@@ -633,6 +639,47 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/whisper/session/{acc}/{sid}/setup", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		acc := strings.TrimSpace(r.PathValue("acc"))
+		sid := strings.TrimSpace(r.PathValue("sid"))
+		var req struct {
+			InstallDeps bool   `json:"install_deps"`
+			Model       string `json:"model"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		modelName := strings.TrimSpace(req.Model)
+		if !req.InstallDeps && modelName == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请至少选择安装环境或下载模型"})
+			return
+		}
+		parts := []string{}
+		if req.InstallDeps {
+			parts = append(parts, "安装 Whisper 环境")
+		}
+		if modelName != "" {
+			parts = append(parts, "准备模型 "+modelName)
+		}
+		id := fmt.Sprintf("ws-%d-%s", time.Now().Unix(), randomHex(3))
+		task := &WhisperTask{
+			ID:          id,
+			Title:       strings.Join(parts, " + "),
+			SourceType:  "setup",
+			SourceValue: "drive",
+			Account:     acc,
+			SID:         sid,
+			Model:       modelName,
+			InstallDeps: req.InstallDeps,
+		}
+		if err := wm.CreateTask(task); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": task})
 	}))
 
 	mux.HandleFunc("GET /api/whisper/transcripts", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {

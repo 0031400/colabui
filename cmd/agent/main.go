@@ -292,6 +292,8 @@ func handleCommand(cmdID, b64 string) {
 		runListPlugins(cmdID)
 	case "whisper_transcribe":
 		runWhisperTranscribe(ctx, cmdID, p)
+	case "whisper_setup":
+		runWhisperSetup(ctx, cmdID, p)
 	case "pull_plugins":
 		pulled, skipped, err := pullPluginsFromDrive(ctx, p.PluginFiles, p.Overwrite, p.InstallDeps)
 		if err != nil {

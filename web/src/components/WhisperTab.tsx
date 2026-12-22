@@ -11,7 +11,7 @@ interface OnlineSession {
 interface WhisperTask {
   id: string
   title: string
-  source_type: 'upload' | 'url'
+  source_type: 'upload' | 'url' | 'setup'
   source_value: string
   filename?: string
   file_size?: number
@@ -95,6 +95,8 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
   const [msg, setMsg] = useState('')
   const [tasks, setTasks] = useState<WhisperTask[]>([])
   const [transcripts, setTranscripts] = useState<TranscriptMeta[]>([])
+  const [driveAssets, setDriveAssets] = useState<{ models: { id: string; name: string; size_bytes: number }[]; wheels: { id: string; name: string; size_bytes: number }[] }>({ models: [], wheels: [] })
+  const [setupBusy, setSetupBusy] = useState(false)
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null)
 
   const [preview, setPreview] = useState<{ id: string; title: string; format: 'txt' | 'srt'; content: string } | null>(null)
@@ -106,6 +108,15 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
       setSelectedKey(onlineSessions[0]?.key || '')
     }
   }, [onlineSessions, selectedKey])
+
+  async function refreshDriveAssets() {
+    try {
+      const res = await api<{ models: any[]; wheels: any[] }>('/api/whisper/drive-assets')
+      setDriveAssets({ models: res.models || [], wheels: res.wheels || [] })
+    } catch {
+      // ignore
+    }
+  }
 
   async function refresh() {
     try {
@@ -120,8 +131,31 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
     }
   }
 
+  async function handleSetup(installDeps: boolean, targetModel: string) {
+    if (!selectedKey) {
+      setMsg('请先启动一个 Go Agent 在线的 Colab 会话')
+      return
+    }
+    const [account, sid] = selectedKey.split('/')
+    setSetupBusy(true)
+    setMsg('')
+    try {
+      await api(`/api/whisper/session/${encodeURIComponent(account)}/${encodeURIComponent(sid)}/setup`, {
+        method: 'POST',
+        body: JSON.stringify({ install_deps: installDeps, model: targetModel }),
+      })
+      setMsg(`已下发初始化任务到 ${selectedKey}（如主 Drive 暂无缓存，完成后会自动上传至 AI_Studio/whisper/）`)
+      await refresh()
+    } catch (err: any) {
+      setMsg(`初始化失败：${err.message}`)
+    } finally {
+      setSetupBusy(false)
+    }
+  }
+
   useEffect(() => {
     refresh()
+    refreshDriveAssets()
     const timer = setInterval(refresh, 3000)
     return () => clearInterval(timer)
   }, [])
@@ -367,6 +401,55 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
         </form>
       </div>
 
+      <div className="panel">
+        <div className="flex-between" style={{ marginBottom: 10 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 15 }}>环境与主 Drive 缓存</h3>
+            <div className="hint" style={{ marginTop: 3 }}>
+              新建 Session 后，可直接从主 Drive（<code>AI_Studio/whisper/</code>）安装 <code>faster-whisper + yt-dlp</code> 并拉取模型；若主 Drive 暂无，首次执行后会自动上传缓存。
+            </div>
+          </div>
+          <div className="toolbar">
+            <button className="btn btn-sm" onClick={refreshDriveAssets}>刷新缓存</button>
+            <button
+              className="btn btn-sm"
+              disabled={setupBusy || !selectedKey}
+              onClick={() => handleSetup(true, '')}
+            >
+              安装 Whisper 环境
+            </button>
+            <button
+              className="btn btn-sm"
+              disabled={setupBusy || !selectedKey}
+              onClick={() => handleSetup(false, model)}
+            >
+              拉取模型 ({model})
+            </button>
+            <button
+              className="btn btn-sm btn-primary"
+              disabled={setupBusy || !selectedKey}
+              onClick={() => handleSetup(true, model)}
+            >
+              一键初始化
+            </button>
+          </div>
+        </div>
+        <div className="session-meta">
+          <span>
+            依赖库（<code>wheels</code>）：
+            {driveAssets.wheels.length > 0
+              ? driveAssets.wheels.map((w) => `${w.name} (${fmtBytes(w.size_bytes)})`).join('、')
+              : '主 Drive 暂未缓存'}
+          </span>
+          <span>
+            模型（<code>models</code>）：
+            {driveAssets.models.length > 0
+              ? driveAssets.models.map((m) => `${m.name} (${fmtBytes(m.size_bytes)})`).join('、')
+              : '主 Drive 暂未缓存'}
+          </span>
+        </div>
+      </div>
+
       {tasks.length > 0 && (
         <div className="panel">
           <h3 style={{ margin: '0 0 12px 0', fontSize: 15 }}>转写任务</h3>
@@ -377,7 +460,7 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
                   <div className="session-title">
                     <span style={{ fontWeight: 600, wordBreak: 'break-all' }}>{t.title}</span>
                     {statusBadge(t.status)}
-                    <span className="badge">{t.source_type === 'url' ? 'yt-dlp' : '上传'}</span>
+                    <span className="badge">{t.source_type === 'url' ? 'yt-dlp' : t.source_type === 'setup' ? '环境/模型' : '上传'}</span>
                   </div>
                   <div className="toolbar">
                     <button
