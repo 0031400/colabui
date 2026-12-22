@@ -18,6 +18,7 @@ server.log
 *.log
 colabui.pid
 colabui
+colab-agent
 cache/
 
 # Python virtualenvs & bytecode

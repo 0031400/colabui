@@ -20,16 +20,18 @@ import (
 )
 
 type ColabSession struct {
-	Name            string `json:"name"`
-	Endpoint        string `json:"endpoint"`
-	Hardware        string `json:"hardware"`
-	Shape           string `json:"shape"`
-	Variant         string `json:"variant"`
-	Orphan          bool   `json:"orphan"`
-	ComfyRunning    bool   `json:"comfy_running"`
-	TunnelEnabled   bool   `json:"tunnel_enabled"`
-	TunnelConnected bool   `json:"tunnel_connected"`
-	ProxyPath       string `json:"proxy_path,omitempty"`
+	Name            string          `json:"name"`
+	Endpoint        string          `json:"endpoint"`
+	Hardware        string          `json:"hardware"`
+	Shape           string          `json:"shape"`
+	Variant         string          `json:"variant"`
+	Orphan          bool            `json:"orphan"`
+	AgentOnline     bool            `json:"agent_online"`
+	ComfyRunning    bool            `json:"comfy_running"`
+	TunnelEnabled   bool            `json:"tunnel_enabled"`
+	TunnelConnected bool            `json:"tunnel_connected"`
+	ProxyPath       string          `json:"proxy_path,omitempty"`
+	Telemetry       *AgentTelemetry `json:"telemetry,omitempty"`
 }
 
 type AccountStatus struct {
@@ -269,13 +271,13 @@ func (c *ColabManager) NextSessionID(acc string) string {
 	return fmt.Sprintf("s%d", time.Now().Unix()%10000)
 }
 
-func (c *ColabManager) StartSession(ctx context.Context, acc, sessionName, gpu string) (string, error) {
+func (c *ColabManager) StartSession(ctx context.Context, acc, sessionName, gpu string) (string, string, error) {
 	sessionName = strings.TrimSpace(sessionName)
 	if sessionName == "" {
 		sessionName = c.NextSessionID(acc)
 	}
 	if !validSIDRe.MatchString(sessionName) {
-		return "", errors.New("会话 ID 仅允许 1-16 位字母、数字、下划线或短横线")
+		return "", "", errors.New("会话 ID 仅允许 1-16 位字母、数字、下划线或短横线")
 	}
 	args := []string{"new", "-s", sessionName}
 	gpu = strings.ToUpper(strings.TrimSpace(gpu))
@@ -284,7 +286,7 @@ func (c *ColabManager) StartSession(ctx context.Context, acc, sessionName, gpu s
 	}
 	out, err := c.RunColab(ctx, acc, args...)
 	c.RefreshAccount(ctx, acc)
-	return out, err
+	return sessionName, out, err
 }
 
 func (c *ColabManager) StopSession(ctx context.Context, acc, target string) (string, error) {

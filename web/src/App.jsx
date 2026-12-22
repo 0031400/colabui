@@ -71,6 +71,15 @@ export default function App() {
   // Per-account "add session" form state: { [accName]: { sid: '', gpu: 'T4' } }
   const [newSess, setNewSess] = useState({})
 
+  // Model Sync tab state
+  const [syncSessionKey, setSyncSessionKey] = useState('')
+  const [syncCat, setSyncCat] = useState('all')
+  const [syncChecked, setSyncChecked] = useState({}) // { [fileId]: true }
+  const [sessionModels, setSessionModels] = useState({})
+  const [sessionModelsLoading, setSessionModelsLoading] = useState(false)
+  const [sessionModelsErr, setSessionModelsErr] = useState('')
+  const [syncTasks, setSyncTasks] = useState([])
+
   // Config modal
   const [cfgModal, setCfgModal] = useState(false)
   const [cfgPublicUrl, setCfgPublicUrl] = useState('')
@@ -137,14 +146,42 @@ export default function App() {
     if (qRes) setQuota(qRes)
   }, [])
 
+  const loadSessionModels = useCallback(async (key) => {
+    if (!key) {
+      setSessionModels({})
+      setSessionModelsErr('')
+      return
+    }
+    const [acc, sid] = key.split('/')
+    setSessionModelsLoading(true)
+    setSessionModelsErr('')
+    try {
+      const data = await api(`/api/sync/session/${encodeURIComponent(acc)}/${encodeURIComponent(sid)}/models`)
+      setSessionModels(data || {})
+    } catch (err) {
+      setSessionModels({})
+      setSessionModelsErr(err.message)
+    } finally {
+      setSessionModelsLoading(false)
+    }
+  }, [])
+
+  const loadSyncTasks = useCallback(async () => {
+    try {
+      const list = await api('/api/sync/tasks')
+      if (Array.isArray(list)) setSyncTasks(list)
+    } catch {}
+  }, [])
+
   const loadAll = useCallback(async (forceAcc = false) => {
     try {
-      const [accRes, qRes, mRes, oRes, jRes] = await Promise.all([
+      const [accRes, qRes, mRes, oRes, jRes, stRes] = await Promise.all([
         api(`/api/accounts${forceAcc ? '?refresh=1' : ''}`),
         api('/api/drive/quota').catch(() => null),
         api('/api/drive/models').catch(() => ({})),
         api('/api/drive/outputs').catch(() => []),
         api('/api/jobs').catch(() => []),
+        api('/api/sync/tasks').catch(() => []),
       ])
       setAccounts(accRes.accounts || [])
       if (accRes.public_url !== undefined) setPublicUrl(accRes.public_url || '')
@@ -153,6 +190,7 @@ export default function App() {
         setGen((g) => ({ ...g, account: accRes.active_account }))
         setDl((d) => ({ ...d, account: accRes.active_account }))
       }
+      if (Array.isArray(stRes)) setSyncTasks(stRes)
       if (qRes) setQuota(qRes)
       if (mRes) {
         setModels(mRes)
@@ -187,6 +225,53 @@ export default function App() {
   useEffect(() => {
     if (auth.authenticated) loadAll(false)
   }, [auth.authenticated])
+
+  // Poll sync queue every 1s while any sync task is pending/running
+  useEffect(() => {
+    if (!auth.authenticated) return
+    const hasActive = syncTasks.some((t) => t.status === 'pending' || t.status === 'running')
+    if (!hasActive) return
+    const t = setInterval(async () => {
+      try {
+        const list = await api('/api/sync/tasks')
+        if (Array.isArray(list)) {
+          setSyncTasks(list)
+          const stillActive = list.some((x) => x.status === 'pending' || x.status === 'running')
+          if (!stillActive && syncSessionKey) {
+            loadSessionModels(syncSessionKey)
+          }
+        }
+      } catch {}
+    }, 1000)
+    return () => clearInterval(t)
+  }, [auth.authenticated, syncTasks, syncSessionKey, loadSessionModels])
+
+  // Refresh account telemetry every 5s when viewing accounts or sync tab
+  useEffect(() => {
+    if (!auth.authenticated) return
+    if (tab !== 'accounts' && tab !== 'sync') return
+    const t = setInterval(async () => {
+      try {
+        const res = await api('/api/accounts')
+        setAccounts(res.accounts || [])
+      } catch {}
+    }, 5000)
+    return () => clearInterval(t)
+  }, [auth.authenticated, tab])
+
+  // Auto-select first online session in sync tab
+  useEffect(() => {
+    if (tab !== 'sync') return
+    const online = accounts.flatMap((a) =>
+      (a.sessions || [])
+        .filter((s) => !s.orphan && s.agent_online)
+        .map((s) => `${a.name}/${s.name}`)
+    )
+    if (online.length > 0 && (!syncSessionKey || !online.includes(syncSessionKey))) {
+      setSyncSessionKey(online[0])
+      loadSessionModels(online[0])
+    }
+  }, [tab, accounts, syncSessionKey, loadSessionModels])
 
   // Poll jobs every 2.5s when any job is running
   useEffect(() => {
@@ -478,6 +563,70 @@ export default function App() {
     }
   }
 
+  async function onEnqueueSync(items) {
+    if (!syncSessionKey) {
+      alert('请先在右侧选择一个 Go Agent 在线的会话')
+      return
+    }
+    if (!items || items.length === 0) {
+      alert('请先勾选要同步的模型文件')
+      return
+    }
+    const [acc, sid] = syncSessionKey.split('/')
+    try {
+      await api('/api/sync/enqueue', {
+        method: 'POST',
+        body: JSON.stringify({
+          account: acc,
+          sid,
+          items: items.map((m) => ({
+            file_id: m.id,
+            category: m.category,
+            filename: m.name,
+            total_bytes: m.size_bytes || 0,
+          })),
+        }),
+      })
+      setSyncChecked({})
+      await loadSyncTasks()
+    } catch (err) {
+      alert(err.message)
+    }
+  }
+
+  async function onCancelSyncTask(taskId) {
+    try {
+      await api(`/api/sync/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' })
+      await loadSyncTasks()
+    } catch (err) {
+      alert(err.message)
+    }
+  }
+
+  async function onClearSyncTasks() {
+    try {
+      await api('/api/sync/tasks/clear', { method: 'POST' })
+      await loadSyncTasks()
+    } catch (err) {
+      alert(err.message)
+    }
+  }
+
+  async function onDeleteSessionModel(cat, filename) {
+    if (!syncSessionKey) return
+    if (!confirm(`确定从会话 ${syncSessionKey} 中删除 models/${cat}/${filename} 吗？（不影响主仓 Google Drive）`)) return
+    const [acc, sid] = syncSessionKey.split('/')
+    try {
+      await api(`/api/sync/session/${encodeURIComponent(acc)}/${encodeURIComponent(sid)}/models`, {
+        method: 'DELETE',
+        body: JSON.stringify({ category: cat, filename }),
+      })
+      await loadSessionModels(syncSessionKey)
+    } catch (err) {
+      alert(err.message)
+    }
+  }
+
   async function onStopSessionTunnel(acc, sid) {
     setBusyMsg(`正在关闭会话 ${acc}/${sid} 转发...`)
     try {
@@ -582,8 +731,11 @@ export default function App() {
 
       <nav className="tabs">
         <button className={`tab ${tab === 'models' ? 'active' : ''}`} onClick={() => setTab('models')}>Drive 模型仓 ({allModels.length})</button>
-        <button className={`tab ${tab === 'studio' ? 'active' : ''}`} onClick={() => setTab('studio')}>文生图 / 任务</button>
+        <button className={`tab ${tab === 'sync' ? 'active' : ''}`} onClick={() => { setTab('sync'); loadSyncTasks(); if (syncSessionKey) loadSessionModels(syncSessionKey) }}>
+          模型同步{syncTasks.some((t) => t.status === 'running' || t.status === 'pending') ? ` (${syncTasks.filter((t) => t.status === 'running' || t.status === 'pending').length})` : ''}
+        </button>
         <button className={`tab ${tab === 'accounts' ? 'active' : ''}`} onClick={() => setTab('accounts')}>账号列表 ({accounts.length})</button>
+        <button className={`tab ${tab === 'studio' ? 'active' : ''}`} onClick={() => setTab('studio')}>文生图 / 任务</button>
         <button className={`tab ${tab === 'gallery' ? 'active' : ''}`} onClick={() => setTab('gallery')}>成品图库 ({outputs.length})</button>
       </nav>
 
@@ -737,6 +889,219 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {tab === 'sync' && (() => {
+          const onlineSessions = accounts.flatMap((a) =>
+            (a.sessions || [])
+              .filter((s) => !s.orphan && s.agent_online)
+              .map((s) => ({
+                key: `${a.name}/${s.name}`,
+                label: `${a.name} / 会话 ${s.name} (${s.hardware}${s.telemetry?.disk_free_gb ? ` · 剩余 ${s.telemetry.disk_free_gb.toFixed(1)} GB` : ''})`,
+                session: s,
+              }))
+          )
+          const leftModels = allModels.filter((m) => syncCat === 'all' || m.category === syncCat)
+          const rightModels = MODEL_CATEGORIES.flatMap((cat) =>
+            (sessionModels[cat] || []).map((m) => ({ ...m, category: cat }))
+          ).filter((m) => syncCat === 'all' || m.category === syncCat)
+          const rightSet = new Set(
+            MODEL_CATEGORIES.flatMap((cat) => (sessionModels[cat] || []).map((m) => `${cat}/${m.name}`))
+          )
+          const checkedList = leftModels.filter((m) => syncChecked[m.id])
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div className="pill-bar" style={{ marginBottom: 0 }}>
+                <button className={`pill ${syncCat === 'all' ? 'active' : ''}`} onClick={() => setSyncCat('all')}>
+                  全部分类
+                </button>
+                {MODEL_CATEGORIES.map((cat) => (
+                  <button key={cat} className={`pill ${syncCat === cat ? 'active' : ''}`} onClick={() => setSyncCat(cat)}>
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid-2">
+                {/* Left: Master Warehouse (Google Drive) */}
+                <div className="card">
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
+                    <h2 style={{ margin: 0 }}>主仓库模型文件夹 (Drive)</h2>
+                    <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
+                      <button
+                        className="btn btn-sm btn-primary"
+                        disabled={!syncSessionKey || checkedList.length === 0}
+                        onClick={() => onEnqueueSync(checkedList)}
+                      >
+                        同步选中项 ({checkedList.length}) →
+                      </button>
+                      <button className="btn btn-sm" onClick={refreshModelsAndQuota}>刷新</button>
+                    </div>
+                  </div>
+
+                  {leftModels.length === 0 ? (
+                    <div style={{ color: 'var(--muted)', fontSize: 13, padding: '20px 0', textAlign: 'center' }}>
+                      当前分类下主仓库暂无模型
+                    </div>
+                  ) : (
+                    leftModels.map((m) => {
+                      const already = rightSet.has(`${m.category}/${m.name}`)
+                      return (
+                        <div className="file-row" key={m.id}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                            <input
+                              type="checkbox"
+                              style={{ width: 16, height: 16, flex: '0 0 auto' }}
+                              checked={!!syncChecked[m.id]}
+                              onChange={(e) => setSyncChecked((prev) => ({ ...prev, [m.id]: e.target.checked }))}
+                            />
+                            <div className="file-info">
+                              <div className="file-name">
+                                {m.name}
+                                {already && <span className="badge badge-green" style={{ marginLeft: 8 }}>已同步</span>}
+                              </div>
+                              <div className="file-sub">
+                                <span className="badge">models/{m.category}</span>
+                                <span>{fmtBytes(m.size_bytes)}</span>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="file-actions">
+                            <button
+                              className="btn btn-sm btn-primary"
+                              disabled={!syncSessionKey}
+                              onClick={() => onEnqueueSync([m])}
+                            >
+                              同步 →
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })
+                  )}
+                </div>
+
+                {/* Right: Selected Session Models */}
+                <div className="card">
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
+                    <h2 style={{ margin: 0 }}>会话模型文件夹</h2>
+                    <div style={{ display: 'flex', gap: 8, flex: '0 0 auto', alignItems: 'center' }}>
+                      <select
+                        style={{ minWidth: 210, padding: '5px 8px' }}
+                        value={syncSessionKey}
+                        onChange={(e) => {
+                          setSyncSessionKey(e.target.value)
+                          loadSessionModels(e.target.value)
+                        }}
+                      >
+                        {onlineSessions.length === 0 && <option value="">暂无在线会话 (请先在账号列表创建)</option>}
+                        {onlineSessions.map((o) => (
+                          <option key={o.key} value={o.key}>{o.label}</option>
+                        ))}
+                      </select>
+                      <button
+                        className="btn btn-sm"
+                        disabled={!syncSessionKey || sessionModelsLoading}
+                        onClick={() => loadSessionModels(syncSessionKey)}
+                      >
+                        刷新
+                      </button>
+                    </div>
+                  </div>
+
+                  {sessionModelsErr && <div className="err-text" style={{ marginBottom: 10 }}>{sessionModelsErr}</div>}
+
+                  {!syncSessionKey ? (
+                    <div style={{ color: 'var(--muted)', fontSize: 13, padding: '20px 0', textAlign: 'center' }}>
+                      请先在「账号列表」中创建会话并等待 Go Agent 上线。
+                    </div>
+                  ) : sessionModelsLoading ? (
+                    <div style={{ color: 'var(--muted)', fontSize: 13, padding: '20px 0', textAlign: 'center' }}>
+                      正在读取会话模型目录...
+                    </div>
+                  ) : rightModels.length === 0 ? (
+                    <div style={{ color: 'var(--muted)', fontSize: 13, padding: '20px 0', textAlign: 'center' }}>
+                      当前会话 /content/ComfyUI/models/ 下暂无模型，可在左侧点击「同步 →」。
+                    </div>
+                  ) : (
+                    rightModels.map((m) => (
+                      <div className="file-row" key={`${m.category}/${m.name}`}>
+                        <div className="file-info">
+                          <div className="file-name">{m.name}</div>
+                          <div className="file-sub">
+                            <span className="badge">models/{m.category}</span>
+                            <span>{fmtBytes(m.size_bytes)}</span>
+                          </div>
+                        </div>
+                        <div className="file-actions">
+                          <button
+                            className="btn btn-sm btn-danger"
+                            onClick={() => onDeleteSessionModel(m.category, m.name)}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Bottom: Sync Task Queue */}
+              <div className="card">
+                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                  <h2 style={{ margin: 0 }}>同步任务队列 ({syncTasks.length})</h2>
+                  <button className="btn btn-sm" style={{ flex: '0 0 auto' }} onClick={onClearSyncTasks}>
+                    清理已结束任务
+                  </button>
+                </div>
+                {syncTasks.length === 0 ? (
+                  <div style={{ color: 'var(--muted)', fontSize: 13 }}>暂无同步任务</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {syncTasks.map((t) => (
+                      <div className="file-row" key={t.id} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+                        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span className={`badge ${t.status === 'succeeded' ? 'badge-green' : t.status === 'failed' ? 'badge-red' : t.status === 'canceled' ? '' : 'badge-amber'}`}>
+                              {t.status === 'pending' ? '排队中' : t.status === 'running' ? '同步中' : t.status === 'succeeded' ? '已完成' : t.status === 'canceled' ? '已取消' : '失败'}
+                            </span>
+                            <strong>{t.filename}</strong>
+                            <span className="badge">models/{t.category}</span>
+                            <span style={{ fontSize: 12, color: 'var(--muted)' }}>→ {t.session_key}</span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: '0 0 auto' }}>
+                            <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                              {fmtBytes(t.bytes_done)} / {fmtBytes(t.total_bytes)}
+                              {t.status === 'running' && t.speed_mbps > 0 ? ` · ${t.speed_mbps.toFixed(1)} MB/s` : ''}
+                              {` · ${(t.percent || 0).toFixed(1)}%`}
+                            </span>
+                            {(t.status === 'pending' || t.status === 'running') && (
+                              <button className="btn btn-sm btn-danger" onClick={() => onCancelSyncTask(t.id)}>
+                                取消
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div style={{ height: 6, background: 'rgba(255,255,255,0.08)', borderRadius: 4, overflow: 'hidden' }}>
+                          <div
+                            style={{
+                              width: `${Math.min(100, Math.max(0, t.percent || 0))}%`,
+                              height: '100%',
+                              background: t.status === 'succeeded' ? '#10b981' : t.status === 'failed' ? '#ef4444' : t.status === 'canceled' ? '#64748b' : 'var(--accent)',
+                              transition: 'width 0.3s ease',
+                            }}
+                          />
+                        </div>
+                        {t.error && <div className="err-text" style={{ margin: 0 }}>{t.error}</div>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )
+        })()}
 
         {tab === 'studio' && (
           <div className="grid-2">
@@ -960,18 +1325,29 @@ export default function App() {
                                 <span>会话 <code>{s.name}</code></span>
                                 <span className="badge">{s.hardware}</span>
                                 {!s.orphan && (
+                                  <span className={`badge ${s.agent_online ? 'badge-green' : 'badge-amber'}`}>
+                                    {s.agent_online ? 'Agent 在线' : 'Agent 连接中'}
+                                  </span>
+                                )}
+                                {!s.orphan && (
                                   <span className={`badge ${s.comfy_running ? 'badge-green' : ''}`}>
                                     {s.comfy_running ? 'ComfyUI 运行中' : 'ComfyUI 未启动'}
                                   </span>
                                 )}
                                 {!s.orphan && (
                                   <span className={`badge ${s.tunnel_connected ? 'badge-green' : s.tunnel_enabled ? 'badge-amber' : ''}`}>
-                                    {s.tunnel_connected ? '转发已连接' : s.tunnel_enabled ? '转发等待回连' : '转发未开启'}
+                                    {s.tunnel_connected ? '转发已开启' : s.tunnel_enabled ? '转发等待连接' : '转发未开启'}
                                   </span>
                                 )}
                               </div>
                               <div className="file-sub">
                                 <span>Endpoint: {s.endpoint}</span>
+                                {s.telemetry?.gpu_name && (
+                                  <span>GPU: {s.telemetry.gpu_name} ({s.telemetry.vram_used_mb}/{s.telemetry.vram_total_mb} MB)</span>
+                                )}
+                                {s.telemetry?.disk_free_gb > 0 && (
+                                  <span>磁盘剩余: {s.telemetry.disk_free_gb.toFixed(1)} GB</span>
+                                )}
                                 {!s.orphan && s.proxy_path && <span>路径: <code>{s.proxy_path}</code></span>}
                               </div>
                             </div>

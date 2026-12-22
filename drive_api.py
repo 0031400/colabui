@@ -189,6 +189,31 @@ def cmd_download(file_id: str, dst_path: str):
     print(json.dumps({"ok": True, "path": dst_path}))
 
 
+def cmd_token():
+    creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+    if not creds.valid and creds.refresh_token:
+        creds.refresh(Request())
+        Path(TOKEN_PATH).write_text(creds.to_json())
+    svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+    zip_id = ""
+    zip_size = 0
+    try:
+        root_id = find_child(svc, "root", ROOT_NAME, True)["id"]
+        env_hit = find_child(svc, root_id, "env", True)
+        if env_hit:
+            zf = find_child(svc, env_hit["id"], "comfyui-fixed.zip", False)
+            if zf:
+                zip_id = zf["id"]
+                zip_size = int(zf.get("size", 0))
+    except Exception:
+        pass
+    print(json.dumps({
+        "access_token": creds.token,
+        "env_comfyui_id": zip_id,
+        "env_comfyui_size": zip_size,
+    }))
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "quota":
@@ -205,5 +230,7 @@ if __name__ == "__main__":
         cmd_outputs()
     elif cmd == "download" and len(sys.argv) >= 4:
         cmd_download(sys.argv[2], sys.argv[3])
+    elif cmd == "token":
+        cmd_token()
     else:
-        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download ...")
+        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download|token ...")

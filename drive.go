@@ -111,3 +111,26 @@ func (d *DriveManager) CachedFile(ctx context.Context, fileID string) (string, e
 	}
 	return dst, nil
 }
+
+type DriveTokenInfo struct {
+	AccessToken    string `json:"access_token"`
+	EnvComfyUIID   string `json:"env_comfyui_id"`
+	EnvComfyUISize int64  `json:"env_comfyui_size"`
+}
+
+func (d *DriveManager) AccessTokenAndComfyZip(ctx context.Context) (*DriveTokenInfo, error) {
+	c, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	b, err := d.runDriveAPI(c, "token")
+	if err != nil {
+		return nil, err
+	}
+	var info DriveTokenInfo
+	if err := json.Unmarshal(b, &info); err != nil {
+		return nil, err
+	}
+	if info.AccessToken == "" {
+		return nil, errors.New("获取 Drive access_token 失败")
+	}
+	return &info, nil
+}

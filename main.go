@@ -50,7 +50,8 @@ func main() {
 	colab := NewColabManager(baseDir)
 	drive := NewDriveManager(baseDir)
 	tunnels := NewTunnelManager(baseDir)
-	jobs := NewJobManager(baseDir, colab, tunnels, auth)
+	jobs := NewJobManager(baseDir, colab, drive, tunnels, auth)
+	syncQueue := NewSyncQueueManager(drive, tunnels)
 
 	// Recover Colab runtime state across all accounts immediately on startup
 	go func() {
@@ -103,9 +104,12 @@ func main() {
 		})
 	}))
 
-	// Reverse-dial tunnel agent endpoints (authenticated by per-tunnel secret token)
+	// Reverse-dial tunnel & Go agent endpoints (authenticated by per-session secret token)
 	mux.HandleFunc("GET /api/tunnel/control", tunnels.HandleControl)
 	mux.HandleFunc("POST /api/tunnel/data", tunnels.HandleData)
+	mux.HandleFunc("GET /api/agent/binary", tunnels.HandleAgentBinary)
+	mux.HandleFunc("POST /api/agent/heartbeat", tunnels.HandleHeartbeat)
+	mux.HandleFunc("POST /api/agent/cmd/{id}/event", tunnels.HandleAgentEvent)
 
 	// Tunnel management routes (authenticated by admin session cookie)
 	mux.HandleFunc("GET /api/tunnels", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -159,9 +163,15 @@ func main() {
 				s := &list[i].Sessions[j]
 				if !s.Orphan && s.Name != "?" && s.Name != "" {
 					key := list[i].Name + "/" + s.Name
-					s.ComfyRunning = colab.IsComfyRunning(list[i].Name, s.Name)
-					s.TunnelEnabled = tunnels.IsEnabled(key)
-					s.TunnelConnected = tunnels.IsConnected(key)
+					s.AgentOnline = tunnels.IsConnected(key)
+					s.Telemetry = tunnels.GetTelemetry(key)
+					if s.Telemetry != nil {
+						s.ComfyRunning = s.Telemetry.ComfyRunning
+					} else {
+						s.ComfyRunning = colab.IsComfyRunning(list[i].Name, s.Name)
+					}
+					s.TunnelEnabled = tunnels.IsProxyEnabled(key)
+					s.TunnelConnected = s.TunnelEnabled && s.AgentOnline
 					s.ProxyPath = fmt.Sprintf("/comfyui/%s/%s/", list[i].Name, s.Name)
 				}
 			}
@@ -205,12 +215,12 @@ func main() {
 			GPU     string `json:"gpu"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		out, err := colab.StartSession(r.Context(), name, req.Session, req.GPU)
+		sid, out, err := colab.StartSession(r.Context(), name, req.Session, req.GPU)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": strings.TrimSpace(out)})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sid": sid, "output": out})
 	}))
 
 	mux.HandleFunc("POST /api/accounts/{name}/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -232,7 +242,7 @@ func main() {
 			GPU string `json:"gpu"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		out, err := colab.StartSession(r.Context(), name, req.SID, req.GPU)
+		sid, out, err := colab.StartSession(r.Context(), name, req.SID, req.GPU)
 		if err != nil {
 			msg := strings.TrimSpace(out)
 			if msg == "" {
@@ -241,7 +251,23 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+		// Auto-bootstrap Go colab-agent in background so session comes online quickly
+		fallbackURL := ""
+		if r.Host != "" {
+			scheme := "http"
+			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+				scheme = "https"
+			}
+			fallbackURL = scheme + "://" + r.Host
+		}
+		go func(accName, sID, fb string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			if _, bErr := jobs.BootstrapAgent(ctx, accName, sID, fb); bErr != nil {
+				log.Printf("[agent] auto-bootstrap %s/%s failed: %v", accName, sID, bErr)
+			}
+		}(name, sid, fallbackURL)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sid": sid, "output": out})
 	}))
 
 	mux.HandleFunc("DELETE /api/accounts/{name}/sessions/{sid}", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -271,7 +297,15 @@ func main() {
 			Checkpoint string `json:"checkpoint"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		j, err := jobs.StartSessionComfyUI(name, sid, req.Checkpoint)
+		fallbackURL := ""
+		if r.Host != "" {
+			scheme := "http"
+			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+				scheme = "https"
+			}
+			fallbackURL = scheme + "://" + r.Host
+		}
+		j, err := jobs.StartSessionComfyUI(name, sid, req.Checkpoint, fallbackURL)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -315,6 +349,77 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	// Model Sync & Task Queue routes (fast Go Agent RPC)
+	mux.HandleFunc("GET /api/sync/session/{acc}/{sid}/models", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("acc") + "/" + r.PathValue("sid")
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{"action": "list_models"})
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, ev.Data)
+	}))
+
+	mux.HandleFunc("DELETE /api/sync/session/{acc}/{sid}/models", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("acc") + "/" + r.PathValue("sid")
+		var req struct {
+			Category string `json:"category"`
+			Filename string `json:"filename"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		if _, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action":   "delete_model",
+			"category": req.Category,
+			"filename": req.Filename,
+		}); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("GET /api/sync/tasks", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, syncQueue.List())
+	}))
+
+	mux.HandleFunc("POST /api/sync/enqueue", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Account string            `json:"account"`
+			SID     string            `json:"sid"`
+			Items   []SyncItemRequest `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		tasks, err := syncQueue.Enqueue(req.Account, req.SID, req.Items)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tasks": tasks})
+	}))
+
+	mux.HandleFunc("POST /api/sync/tasks/{id}/cancel", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if err := syncQueue.Cancel(r.PathValue("id")); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/sync/tasks/clear", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		syncQueue.ClearFinished()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 

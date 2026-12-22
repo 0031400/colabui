@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,29 +22,57 @@ import (
 	"time"
 )
 
+type AgentTelemetry struct {
+	ComfyRunning   bool    `json:"comfy_running"`
+	ComfyInstalled bool    `json:"comfy_installed"`
+	GPUName        string  `json:"gpu_name"`
+	VRAMUsedMB     int     `json:"vram_used_mb"`
+	VRAMTotalMB    int     `json:"vram_total_mb"`
+	DiskFreeGB     float64 `json:"disk_free_gb"`
+	DiskTotalGB    float64 `json:"disk_total_gb"`
+	UpdatedAt      string  `json:"updated_at"`
+}
+
+type AgentEvent struct {
+	Type       string         `json:"type"` // log | progress | data | done
+	Log        string         `json:"log,omitempty"`
+	BytesDone  int64          `json:"bytes_done,omitempty"`
+	TotalBytes int64          `json:"total_bytes,omitempty"`
+	SpeedMBps  float64        `json:"speed_mbps,omitempty"`
+	Percent    float64        `json:"percent,omitempty"`
+	OK         bool           `json:"ok,omitempty"`
+	Canceled   bool           `json:"canceled,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	Data       map[string]any `json:"data,omitempty"`
+}
+
 type TunnelRecord struct {
-	Key         string `json:"key"` // e.g. "acc1/0"
-	Account     string `json:"account"`
-	SID         string `json:"sid"`
-	SessionName string `json:"session_name"`
-	Hardware    string `json:"hardware"`
-	Token       string `json:"token,omitempty"`
-	Connected   bool   `json:"connected"`
-	LastSeen    string `json:"last_seen,omitempty"`
-	CreatedAt   string `json:"created_at"`
+	Key          string          `json:"key"` // e.g. "acc1/0"
+	Account      string          `json:"account"`
+	SID          string          `json:"sid"`
+	SessionName  string          `json:"session_name"`
+	Hardware     string          `json:"hardware"`
+	Token        string          `json:"token,omitempty"`
+	ProxyEnabled bool            `json:"proxy_enabled"`
+	Connected    bool            `json:"connected"`
+	LastSeen     string          `json:"last_seen,omitempty"`
+	CreatedAt    string          `json:"created_at"`
+	Telemetry    *AgentTelemetry `json:"telemetry,omitempty"`
 }
 
 type activeControl struct {
-	dialCh chan string
+	sendCh chan string
 	cancel context.CancelFunc
 }
 
 type TunnelManager struct {
-	baseDir string
-	mu      sync.RWMutex
-	records map[string]*TunnelRecord  // key -> record (persisted)
-	ctrls   map[string]*activeControl // key -> live control stream
-	waiters map[string]chan net.Conn  // cid -> waiting DialContext
+	baseDir     string
+	mu          sync.RWMutex
+	records     map[string]*TunnelRecord    // key -> record (persisted)
+	ctrls       map[string]*activeControl   // key -> live agent control stream
+	telemetry   map[string]*AgentTelemetry  // key -> latest heartbeat telemetry
+	waiters     map[string]chan net.Conn    // cid -> waiting DialContext
+	cmdHandlers map[string]func(AgentEvent) // cmdID -> event callback
 }
 
 var (
@@ -53,10 +82,12 @@ var (
 
 func NewTunnelManager(baseDir string) *TunnelManager {
 	tm := &TunnelManager{
-		baseDir: baseDir,
-		records: make(map[string]*TunnelRecord),
-		ctrls:   make(map[string]*activeControl),
-		waiters: make(map[string]chan net.Conn),
+		baseDir:     baseDir,
+		records:     make(map[string]*TunnelRecord),
+		ctrls:       make(map[string]*activeControl),
+		telemetry:   make(map[string]*AgentTelemetry),
+		waiters:     make(map[string]chan net.Conn),
+		cmdHandlers: make(map[string]func(AgentEvent)),
 	}
 	tm.load()
 	return tm
@@ -79,13 +110,15 @@ func (tm *TunnelManager) load() {
 		r.Connected = false
 		tm.records[r.Key] = r
 	}
-	log.Printf("[tunnel] loaded %d persisted tunnel definitions for auto-reconnect", len(tm.records))
+	log.Printf("[tunnel] loaded %d persisted agent/tunnel definitions for auto-reconnect", len(tm.records))
 }
 
 func (tm *TunnelManager) saveLocked() {
 	list := make([]*TunnelRecord, 0, len(tm.records))
 	for _, r := range tm.records {
-		list = append(list, r)
+		cp := *r
+		cp.Telemetry = nil
+		list = append(list, &cp)
 	}
 	if b, err := json.MarshalIndent(list, "", "  "); err == nil {
 		_ = os.WriteFile(tm.storePath(), b, 0600)
@@ -111,18 +144,36 @@ func (tm *TunnelManager) EnsureTunnel(acc, sid, sessionName, hardware string) (*
 		return &cp, nil
 	}
 	rec := &TunnelRecord{
-		Key:         key,
-		Account:     acc,
-		SID:         sid,
-		SessionName: sessionName,
-		Hardware:    hardware,
-		Token:       randomHex(24),
-		CreatedAt:   time.Now().Format(time.RFC3339),
+		Key:          key,
+		Account:      acc,
+		SID:          sid,
+		SessionName:  sessionName,
+		Hardware:     hardware,
+		Token:        randomHex(24),
+		ProxyEnabled: false,
+		CreatedAt:    time.Now().Format(time.RFC3339),
 	}
 	tm.records[key] = rec
 	tm.saveLocked()
 	cp := *rec
 	return &cp, nil
+}
+
+func (tm *TunnelManager) SetProxyEnabled(acc, sid string, enabled bool) {
+	key := acc + "/" + sid
+	tm.mu.Lock()
+	if rec, ok := tm.records[key]; ok {
+		rec.ProxyEnabled = enabled
+		tm.saveLocked()
+	}
+	tm.mu.Unlock()
+}
+
+func (tm *TunnelManager) IsProxyEnabled(key string) bool {
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+	rec, ok := tm.records[key]
+	return ok && rec.ProxyEnabled
 }
 
 func (tm *TunnelManager) RemoveTunnel(acc, sid string) {
@@ -133,6 +184,7 @@ func (tm *TunnelManager) RemoveTunnel(acc, sid string) {
 		delete(tm.ctrls, key)
 	}
 	delete(tm.records, key)
+	delete(tm.telemetry, key)
 	tm.saveLocked()
 	tm.mu.Unlock()
 }
@@ -146,10 +198,21 @@ func (tm *TunnelManager) RemoveAccountTunnels(acc string) {
 				delete(tm.ctrls, k)
 			}
 			delete(tm.records, k)
+			delete(tm.telemetry, k)
 		}
 	}
 	tm.saveLocked()
 	tm.mu.Unlock()
+}
+
+func (tm *TunnelManager) GetTelemetry(key string) *AgentTelemetry {
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+	if t, ok := tm.telemetry[key]; ok && t != nil {
+		cp := *t
+		return &cp
+	}
+	return nil
 }
 
 func (tm *TunnelManager) ListPublic() []TunnelRecord {
@@ -158,8 +221,12 @@ func (tm *TunnelManager) ListPublic() []TunnelRecord {
 	out := make([]TunnelRecord, 0, len(tm.records))
 	for _, r := range tm.records {
 		cp := *r
-		cp.Token = "" // never expose tunnel secret to browser
+		cp.Token = ""
 		_, cp.Connected = tm.ctrls[r.Key]
+		if t, ok := tm.telemetry[r.Key]; ok && t != nil {
+			tcp := *t
+			cp.Telemetry = &tcp
+		}
 		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
@@ -180,7 +247,152 @@ func (tm *TunnelManager) verifyAgentToken(acc, sid, token string) (string, bool)
 	return key, true
 }
 
-// HandleControl is called by Colab tunnel_agent.py to keep a persistent control stream.
+// HandleAgentBinary serves the compiled Linux amd64 colab-agent binary to authenticated Colab bootstrap scripts.
+func (tm *TunnelManager) HandleAgentBinary(w http.ResponseWriter, r *http.Request) {
+	acc := r.URL.Query().Get("account")
+	sid := r.URL.Query().Get("sid")
+	tok := r.URL.Query().Get("token")
+	if _, ok := tm.verifyAgentToken(acc, sid, tok); !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	binPath := filepath.Join(tm.baseDir, "colab-agent")
+	if _, err := os.Stat(binPath); err != nil {
+		http.Error(w, "agent binary not built", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeFile(w, r, binPath)
+}
+
+// HandleHeartbeat receives periodic telemetry from colab-agent.
+func (tm *TunnelManager) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
+	acc := r.URL.Query().Get("account")
+	sid := r.URL.Query().Get("sid")
+	tok := r.URL.Query().Get("token")
+	key, ok := tm.verifyAgentToken(acc, sid, tok)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var t AgentTelemetry
+	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
+	t.UpdatedAt = time.Now().Format(time.RFC3339)
+	tm.mu.Lock()
+	tm.telemetry[key] = &t
+	if rec, exists := tm.records[key]; exists {
+		rec.LastSeen = t.UpdatedAt
+	}
+	tm.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// HandleAgentEvent receives streaming log/progress/done events for a running command.
+func (tm *TunnelManager) HandleAgentEvent(w http.ResponseWriter, r *http.Request) {
+	acc := r.URL.Query().Get("account")
+	sid := r.URL.Query().Get("sid")
+	tok := r.URL.Query().Get("token")
+	if _, ok := tm.verifyAgentToken(acc, sid, tok); !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	cmdID := r.PathValue("id")
+	var ev AgentEvent
+	if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
+	tm.mu.RLock()
+	fn := tm.cmdHandlers[cmdID]
+	tm.mu.RUnlock()
+	if fn != nil {
+		fn(ev)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (tm *TunnelManager) RegisterCmdHandler(cmdID string, fn func(AgentEvent)) {
+	tm.mu.Lock()
+	tm.cmdHandlers[cmdID] = fn
+	tm.mu.Unlock()
+}
+
+func (tm *TunnelManager) UnregisterCmdHandler(cmdID string) {
+	tm.mu.Lock()
+	delete(tm.cmdHandlers, cmdID)
+	tm.mu.Unlock()
+}
+
+func (tm *TunnelManager) SendCommand(key, cmdID string, payload any) error {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	line := "CMD " + cmdID + " " + base64.StdEncoding.EncodeToString(b)
+	tm.mu.RLock()
+	ctrl, ok := tm.ctrls[key]
+	tm.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("会话 %s 的 Go Agent 未连接", key)
+	}
+	select {
+	case ctrl.sendCh <- line:
+		return nil
+	case <-time.After(5 * time.Second):
+		return errors.New("Agent 控制通道拥堵")
+	}
+}
+
+func (tm *TunnelManager) SendKill(key, cmdID string) error {
+	tm.mu.RLock()
+	ctrl, ok := tm.ctrls[key]
+	tm.mu.RUnlock()
+	if !ok {
+		return nil
+	}
+	select {
+	case ctrl.sendCh <- "KILL " + cmdID:
+	default:
+	}
+	return nil
+}
+
+// RunAgentRPC executes a short command on the agent and waits for the final "done" event.
+func (tm *TunnelManager) RunAgentRPC(ctx context.Context, key string, payload any) (AgentEvent, error) {
+	cmdID := "rpc-" + randomHex(8)
+	doneCh := make(chan AgentEvent, 1)
+	tm.RegisterCmdHandler(cmdID, func(ev AgentEvent) {
+		if ev.Type == "done" {
+			select {
+			case doneCh <- ev:
+			default:
+			}
+		}
+	})
+	defer tm.UnregisterCmdHandler(cmdID)
+
+	if err := tm.SendCommand(key, cmdID, payload); err != nil {
+		return AgentEvent{}, err
+	}
+	select {
+	case ev := <-doneCh:
+		if !ev.OK {
+			if ev.Error != "" {
+				return ev, errors.New(ev.Error)
+			}
+			return ev, errors.New("Agent 执行失败")
+		}
+		return ev, nil
+	case <-ctx.Done():
+		_ = tm.SendKill(key, cmdID)
+		return AgentEvent{}, ctx.Err()
+	}
+}
+
+// HandleControl keeps a persistent control stream for colab-agent.
 func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 	acc := r.URL.Query().Get("account")
 	sid := r.URL.Query().Get("sid")
@@ -198,7 +410,7 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	ctrl := &activeControl{
-		dialCh: make(chan string, 64),
+		sendCh: make(chan string, 128),
 		cancel: cancel,
 	}
 
@@ -213,7 +425,7 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 	}
 	tm.mu.Unlock()
 
-	log.Printf("[tunnel] agent connected: %s", key)
+	log.Printf("[agent] connected: %s", key)
 	defer func() {
 		tm.mu.Lock()
 		if cur, exists := tm.ctrls[key]; exists && cur == ctrl {
@@ -223,7 +435,7 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		tm.mu.Unlock()
-		log.Printf("[tunnel] agent disconnected: %s", key)
+		log.Printf("[agent] disconnected: %s", key)
 	}()
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -240,8 +452,8 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case cid := <-ctrl.dialCh:
-			if _, err := fmt.Fprintf(w, "DIAL %s\n", cid); err != nil {
+		case line := <-ctrl.sendCh:
+			if _, err := fmt.Fprintf(w, "%s\n", line); err != nil {
 				return
 			}
 			flusher.Flush()
@@ -259,7 +471,7 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// HandleData is called by Colab tunnel_agent.py in response to a DIAL command.
+// HandleData upgrades a reverse-dial connection from colab-agent into a raw TCP bridge.
 func (tm *TunnelManager) HandleData(w http.ResponseWriter, r *http.Request) {
 	acc := r.URL.Query().Get("account")
 	sid := r.URL.Query().Get("sid")
@@ -295,7 +507,6 @@ func (tm *TunnelManager) HandleData(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 		return
 	}
-	// Wrap conn if buffered reader already read ahead
 	if buf.Reader.Buffered() > 0 {
 		conn = &bufferedConn{Conn: conn, r: io.MultiReader(buf.Reader, conn)}
 	}
@@ -321,7 +532,7 @@ func (tm *TunnelManager) Dial(ctx context.Context, key string) (net.Conn, error)
 	ctrl, ok := tm.ctrls[key]
 	tm.mu.RUnlock()
 	if !ok {
-		return nil, fmt.Errorf("隧道 %s 未连接（请先启动该账号的 ComfyUI 转发）", key)
+		return nil, fmt.Errorf("会话 %s 的 Agent 未连接", key)
 	}
 
 	cid := randomHex(12)
@@ -337,7 +548,7 @@ func (tm *TunnelManager) Dial(ctx context.Context, key string) (net.Conn, error)
 	}()
 
 	select {
-	case ctrl.dialCh <- cid:
+	case ctrl.sendCh <- "DIAL " + cid:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-time.After(5 * time.Second):
@@ -355,10 +566,7 @@ func (tm *TunnelManager) Dial(ctx context.Context, key string) (net.Conn, error)
 }
 
 func (tm *TunnelManager) IsEnabled(key string) bool {
-	tm.mu.RLock()
-	defer tm.mu.RUnlock()
-	_, ok := tm.records[key]
-	return ok
+	return tm.IsProxyEnabled(key)
 }
 
 func (tm *TunnelManager) IsConnected(key string) bool {
@@ -370,18 +578,17 @@ func (tm *TunnelManager) IsConnected(key string) bool {
 
 func (tm *TunnelManager) ProxyTo(w http.ResponseWriter, r *http.Request, acc, sid, stripPrefix string) {
 	key := acc + "/" + sid
-	if !tm.IsConnected(key) {
+	if !tm.IsProxyEnabled(key) || !tm.IsConnected(key) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusBadGateway)
 		fmt.Fprintf(w, `<!doctype html><html><body style="background:#0b0d12;color:#e6ebf5;font-family:sans-serif;padding:40px">
-<h2>ComfyUI 隧道 (%s) 当前未连接</h2>
-<p>可能尚未开启转发、ComfyUI 未启动，或 Colab 会话已停止。</p>
+<h2>ComfyUI 转发 (%s) 未开启或未连接</h2>
+<p>请在「账号列表」中确认该会话已开启转发且 ComfyUI 已运行。</p>
 <p><a href="/" style="color:#818cf8">返回 ColabUI 控制台</a> · <a href="" style="color:#6ee7b7">刷新重试</a></p>
 </body></html>`, key)
 		return
 	}
 
-	// Remember active comfy context cookie for root-level asset/WS fallback
 	if stripPrefix != "" {
 		http.SetCookie(w, &http.Cookie{
 			Name:     "colabui_comfy_ctx",
@@ -436,20 +643,18 @@ func (tm *TunnelManager) ProxyTo(w http.ResponseWriter, r *http.Request, acc, si
 	proxy.ServeHTTP(w, r)
 }
 
-// ResolveComfyFallback checks if a root-level request (/ws, /api/object_info, /assets/...) belongs to an open ComfyUI tab.
 func (tm *TunnelManager) ResolveComfyFallback(r *http.Request) (string, string, bool) {
-	// 1. Prefer Referer header (supports multiple tabs for acc1/0 and acc2/0 simultaneously!)
 	if ref := r.Header.Get("Referer"); ref != "" {
 		if m := comfyRefPathRe.FindStringSubmatch(ref); m != nil {
-			if tm.IsConnected(m[1] + "/" + m[2]) {
+			key := m[1] + "/" + m[2]
+			if tm.IsProxyEnabled(key) && tm.IsConnected(key) {
 				return m[1], m[2], true
 			}
 		}
 	}
-	// 2. Fallback to context cookie (for WebSocket /ws or direct asset requests without Referer)
 	if c, err := r.Cookie("colabui_comfy_ctx"); err == nil && c.Value != "" {
 		parts := strings.Split(c.Value, "/")
-		if len(parts) == 2 && tm.IsConnected(c.Value) {
+		if len(parts) == 2 && tm.IsProxyEnabled(c.Value) && tm.IsConnected(c.Value) {
 			return parts[0], parts[1], true
 		}
 	}
