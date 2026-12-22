@@ -198,14 +198,14 @@ def cmd_token():
     zip_id = ""
     zip_size = 0
     try:
-        root_hit = find_child(svc, "root", "AI_Studio", True)
-        if root_hit:
-            env_hit = find_child(svc, root_hit["id"], "env", True)
-            if env_hit:
-                zf = find_child(svc, env_hit["id"], "comfyui-fixed.zip", False)
-                if zf:
-                    zip_id = zf["id"]
-                    zip_size = int(zf.get("size", 0))
+        root_id = find_folder(svc, "root", "AI_Studio")
+        env_id = find_folder(svc, root_id, "env") if root_id else None
+        if env_id:
+            q = f"name = 'comfyui-fixed.zip' and '{env_id}' in parents and trashed = false"
+            files = svc.files().list(q=q, fields="files(id, size)", pageSize=5).execute().get("files", [])
+            if files:
+                zip_id = files[0]["id"]
+                zip_size = int(files[0].get("size", 0))
     except Exception:
         pass
     print(json.dumps({
