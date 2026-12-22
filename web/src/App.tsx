@@ -611,6 +611,25 @@ export default function App() {
     })
   }
 
+  async function onClearQueuedJobs(type = '') {
+    return runAction('jobs:clear_queued', async () => {
+      try {
+        await api('/api/jobs/clear-queued', {
+          method: 'POST',
+          body: JSON.stringify({ type }),
+        })
+        setJobs((prev) =>
+          prev.filter((j) => {
+            const typeMatch = !type || j.type === type
+            return !(j.status === 'queued' && typeMatch)
+          }),
+        )
+      } catch (err) {
+        alert(err.message)
+      }
+    })
+  }
+
   async function onConfirmRename(e) {
     e.preventDefault()
     if (!renameTarget) return
@@ -1338,6 +1357,7 @@ export default function App() {
             onDeleteJob={onDeleteJob}
             onClearFinishedJobs={onClearFinishedJobs}
             onClearFailedJobs={onClearFailedJobs}
+            onClearQueuedJobs={onClearQueuedJobs}
             isPending={isPending}
           />
         )}

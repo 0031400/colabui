@@ -11,6 +11,7 @@ export default function StudioTab({
   onDeleteJob,
   onClearFinishedJobs,
   onClearFailedJobs,
+  onClearQueuedJobs,
   isPending,
 }) {
   const [expandedLogId, setExpandedLogId] = useState('')
@@ -36,6 +37,7 @@ export default function StudioTab({
   useEffect(() => {
     if (page > totalPages) setPage(totalPages)
   }, [page, totalPages])
+  const hasQueued = genJobs.some((j) => j.status === 'queued')
   const hasFailed = genJobs.some((j) => j.status === 'failed')
   const hasFinished = genJobs.some((j) => j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled')
 
@@ -181,6 +183,16 @@ export default function StudioTab({
         <div className="flex-between" style={{ marginBottom: 12 }}>
           <h2 style={{ margin: 0 }}>文生图任务 ({genJobs.length})</h2>
           <div className="toolbar">
+            {hasQueued && (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={isPending('jobs:clear_queued')}
+                onClick={() => onClearQueuedJobs('generate')}
+              >
+                {isPending('jobs:clear_queued') ? '清理中...' : '清空队列'}
+              </button>
+            )}
             {hasFailed && (
               <button
                 type="button"

@@ -1415,3 +1415,47 @@ func (jm *JobManager) ClearFailed(userID int64, jobType string) int {
 	}
 	return len(removedIDs)
 }
+
+func (jm *JobManager) ClearQueued(userID int64, jobType string) int {
+	jm.mu.Lock()
+	kept := make([]*Job, 0, len(jm.jobs))
+	removedSet := make(map[string]bool)
+	var removedIDs []string
+	for _, j := range jm.jobs {
+		ownerMatch := j.UserID == userID
+		typeMatch := jobType == "" || j.Type == jobType
+		if j.Status == "queued" && ownerMatch && typeMatch {
+			removedSet[j.ID] = true
+			removedIDs = append(removedIDs, j.ID)
+			continue
+		}
+		kept = append(kept, j)
+	}
+	jm.jobs = kept
+	for key, q := range jm.genQueues {
+		nq := make([]queuedGenJob, 0, len(q))
+		for _, item := range q {
+			if !removedSet[item.job.ID] {
+				nq = append(nq, item)
+			}
+		}
+		if len(nq) == 0 {
+			delete(jm.genQueues, key)
+		} else {
+			jm.genQueues[key] = nq
+		}
+	}
+	jm.saveLocked()
+	db := jm.db
+	jm.mu.Unlock()
+	if db != nil && len(removedIDs) > 0 {
+		go func(ids []string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			for _, id := range ids {
+				_ = db.DeleteTaskSnapshot(ctx, id)
+			}
+		}(removedIDs)
+	}
+	return len(removedIDs)
+}

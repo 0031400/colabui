@@ -1840,6 +1840,19 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": n})
 	}))
 
+	mux.HandleFunc("POST /api/jobs/clear-queued", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Type string `json:"type"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var uid int64
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			uid = u.ID
+		}
+		n := jobs.ClearQueued(uid, strings.TrimSpace(req.Type))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": n})
+	}))
+
 	mux.HandleFunc("GET /api/jobs/{id}/image", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		j := jobs.Get(id)
