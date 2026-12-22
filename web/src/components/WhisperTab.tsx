@@ -51,10 +51,9 @@ interface TranscriptMeta {
   created_at: string
 }
 
-type WhisperSection = 'env' | 'create' | 'tasks' | 'models'
+type WhisperSection = 'create' | 'tasks' | 'models'
 
 const SECTION_TITLE: Record<WhisperSection, string> = {
-  env: '环境配置',
   create: '新建任务',
   tasks: '任务列表',
   models: '模型导入',
@@ -79,10 +78,12 @@ function fmtDur(sec?: number): string {
 
 export default function WhisperTab({
   accounts,
+  userWhisperModels = [],
   section,
   onSwitchSection,
 }: {
   accounts: any[]
+  userWhisperModels?: any[]
   section: WhisperSection
   onSwitchSection?: (sec: WhisperSection) => void
 }) {
@@ -111,6 +112,7 @@ export default function WhisperTab({
 
   const [model, setModel] = useState('large-v3-turbo')
   const [customModel, setCustomModel] = useState('')
+  const [modelSource, setModelSource] = useState<'master' | 'user'>('master')
   const [computeType, setComputeType] = useState('float16')
   const [language, setLanguage] = useState('zh')
   const [vadFilter, setVadFilter] = useState(true)
@@ -387,119 +389,6 @@ export default function WhisperTab({
         {msg && <div className="hint" style={{ marginTop: 10 }}>{msg}</div>}
       </div>
 
-      {/* 1. 环境配置 */}
-      {section === 'env' && (() => {
-        const allSessions = (accounts || []).flatMap((a: any) =>
-          (a.sessions || [])
-            .filter((s: any) => !s.orphan)
-            .map((s: any) => ({
-              key: `${a.name}/${s.name}`,
-              account: a.name,
-              sid: s.name,
-              hardware: s.hardware || 'Unknown',
-              agentOnline: !!s.agent_online,
-              telemetry: s.telemetry || null,
-            })),
-        )
-        return (
-          <div className="card">
-            <div className="flex-between" style={{ marginBottom: 14 }}>
-              <div>
-                <h3 style={{ margin: 0 }}>会话环境安装（仅安装环境，不下载模型）</h3>
-                <div className="hint" style={{ marginTop: 4 }}>
-                  依赖包（<code>faster-whisper + yt-dlp + nvidia-cublas-cu12</code>）缓存于主 Drive 的{' '}
-                  <code>AI_Studio/whisper/wheels/</code>，每个会话可独立安装恢复。
-                </div>
-              </div>
-              <button className="btn btn-sm btn-ghost" onClick={refreshDriveAssets}>
-                检查缓存
-              </button>
-            </div>
-
-            <div className="session-card" style={{ marginBottom: 14 }}>
-              <div className="session-head">
-                <div className="session-title">
-                  <span style={{ fontWeight: 600 }}>环境安装入口已统一至「账号与会话」</span>
-                </div>
-              </div>
-              <div className="session-meta">
-                <span>请在「账号与会话」中对应会话卡片上点击「安装 Whisper」按钮（仅安装环境，不下载模型，已安装自动跳过）；所有进度与报错会写入该会话「日志 → Whisper」。</span>
-              </div>
-            </div>
-
-            <div className="session-card">
-              <div className="session-head">
-                <div className="session-title">
-                  <span style={{ fontWeight: 600 }}>主 Drive 依赖库缓存</span>
-                  {driveAssets.wheels.length > 0 ? (
-                    <span className="badge badge-green">已缓存</span>
-                  ) : (
-                    <span className="badge badge-amber">未缓存（首次安装后自动上传）</span>
-                  )}
-                </div>
-              </div>
-              <div className="session-meta">
-                {driveAssets.wheels.length > 0 ? (
-                  driveAssets.wheels.map((w) => (
-                    <span key={w.id}>
-                      {w.name} ({fmtBytes(w.size_bytes)})
-                    </span>
-                  ))
-                ) : (
-                  <span>路径：AI_Studio/whisper/wheels/whisper_wheels.tar.gz</span>
-                )}
-              </div>
-            </div>
-
-            <div className="hint" style={{ marginTop: 12 }}>
-              提示：Colab CUDA 13 镜像会自动补装 <code>nvidia-cublas-cu12</code> 并注入 <code>LD_LIBRARY_PATH</code>，同时使用 <code>ffmpeg</code> 解码音频以兼容 Python 3.13。
-            </div>
-          </div>
-        )
-      })()}
-
-      {section === 'env' && (
-        <div className="card">
-          <div className="flex-between" style={{ marginBottom: 12 }}>
-            <div>
-              <h3 style={{ margin: 0 }}>B 站 Cookie（解决 412 风控）</h3>
-              <div className="hint" style={{ marginTop: 4 }}>
-                Colab 机房 IP 请求 B 站常触发 <code>HTTP 412</code>。填入浏览器复制的 Cookie 字符串（如 <code>SESSDATA=...; buvid3=...</code>）或 Netscape <code>cookies.txt</code>，保存后自动供 <code>yt-dlp</code> 使用（不回显明文）。
-              </div>
-            </div>
-            <div className="toolbar">
-              {biliCookieStatus.configured ? (
-                <span className="badge badge-green">已配置</span>
-              ) : (
-                <span className="badge">未配置</span>
-              )}
-              {biliCookieStatus.configured && (
-                <button className="btn btn-sm btn-danger" disabled={biliCookieBusy} onClick={() => saveBiliCookie(true)}>
-                  清除
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex-between" style={{ gap: 10 }}>
-            <input
-              type="password"
-              style={{ flex: 1 }}
-              placeholder="粘贴浏览器 Cookie（至少包含 SESSDATA 与 buvid3）或 Netscape cookies.txt 内容"
-              value={biliCookieInput}
-              onChange={(e) => setBiliCookieInput(e.target.value)}
-            />
-            <button
-              className="btn btn-primary"
-              disabled={biliCookieBusy || !biliCookieInput.trim()}
-              onClick={() => saveBiliCookie(false)}
-            >
-              {biliCookieBusy ? '保存中...' : '保存 Cookie'}
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* 2. 新建任务 */}
       {section === 'create' && (
         <div className="card">
@@ -742,45 +631,101 @@ export default function WhisperTab({
       {section === 'models' && (
         <>
           <div className="card">
-            <div className="flex-between" style={{ marginBottom: 14 }}>
-              <div>
-                <h3 style={{ margin: 0 }}>模型导入与缓存（主 Drive）</h3>
-                <div className="hint" style={{ marginTop: 4 }}>
-                  点击导入会将模型拉取到当前会话并自动打包缓存至 <code>AI_Studio/whisper/models/</code>；已缓存模型直接从主 Drive 恢复。
+            <div className="flex-between" style={{ marginBottom: 14, gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <h3 style={{ margin: 0 }}>模型导入到会话</h3>
+                <div className="seg-group">
+                  <button
+                    type="button"
+                    className={`seg-btn ${modelSource === 'master' ? 'active' : ''}`}
+                    onClick={() => setModelSource('master')}
+                  >
+                    内置 Drive
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${modelSource === 'user' ? 'active' : ''}`}
+                    onClick={() => setModelSource('user')}
+                  >
+                    我的 Drive ({userWhisperModels.length})
+                  </button>
                 </div>
               </div>
-              <button className="btn btn-sm" onClick={refreshDriveAssets}>刷新 Drive 缓存</button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <select
+                  style={{ minWidth: 190, padding: '5px 8px' }}
+                  value={selectedKey}
+                  onChange={(e) => setSelectedKey(e.target.value)}
+                >
+                  {onlineSessions.length === 0 && <option value="">暂无在线会话</option>}
+                  {onlineSessions.map((o) => (
+                    <option key={o.key} value={o.key}>{o.key} ({o.hardware})</option>
+                  ))}
+                </select>
+                <button className="btn btn-sm" onClick={refreshDriveAssets}>刷新</button>
+              </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {PRESET_MODELS.map((m) => {
-                const cached = driveAssets.models.find((f) => f.name === `${m.name}.tar`)
-                return (
-                  <div key={m.name} className="session-card">
-                    <div className="session-head">
-                      <div className="session-title">
-                        <span style={{ fontWeight: 600 }}>{m.name}</span>
-                        {cached ? (
-                          <span className="badge badge-green">Drive 已缓存 · {fmtBytes(cached.size_bytes)}</span>
-                        ) : (
-                          <span className="badge">未缓存</span>
-                        )}
+            {modelSource === 'master' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {PRESET_MODELS.map((m) => {
+                  const cached = driveAssets.models.find((f) => f.name === `${m.name}.tar`)
+                  return (
+                    <div key={m.name} className="session-card">
+                      <div className="session-head">
+                        <div className="session-title">
+                          <span style={{ fontWeight: 600 }}>{m.name}</span>
+                          {cached ? (
+                            <span className="badge badge-green">已缓存 · {fmtBytes(cached.size_bytes)}</span>
+                          ) : (
+                            <span className="badge">未缓存</span>
+                          )}
+                        </div>
+                        <button
+                          className={`btn btn-sm ${cached ? '' : 'btn-primary'}`}
+                          disabled={setupBusy || !selectedKey}
+                          onClick={() => handleSetup(false, m.name)}
+                        >
+                          {cached ? '导入到会话' : '下载并导入'}
+                        </button>
                       </div>
-                      <button
-                        className={`btn btn-sm ${cached ? '' : 'btn-primary'}`}
-                        disabled={setupBusy || !selectedKey}
-                        onClick={() => handleSetup(false, m.name)}
-                      >
-                        {cached ? '拉取到当前会话' : '下载并缓存到 Drive'}
-                      </button>
+                      <div className="session-meta">
+                        <span>{m.desc}</span>
+                      </div>
                     </div>
-                    <div className="session-meta">
-                      <span>{m.desc}</span>
-                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {userWhisperModels.length === 0 ? (
+                  <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>
+                    个人 Drive 暂无 Whisper 模型，请先在「Drive 模型仓」中导入或下载。
                   </div>
-                )
-              })}
-            </div>
+                ) : (
+                  userWhisperModels.map((m: any) => {
+                    const modelKey = String(m.name || '').replace(/\.tar(\.gz)?$/, '')
+                    return (
+                      <div key={m.id} className="session-card">
+                        <div className="session-head">
+                          <div className="session-title">
+                            <span style={{ fontWeight: 600 }}>{m.name}</span>
+                            <span className="badge badge-green">{fmtBytes(m.size_bytes)}</span>
+                          </div>
+                          <button
+                            className="btn btn-sm btn-primary"
+                            disabled={setupBusy || !selectedKey}
+                            onClick={() => handleSetup(false, modelKey)}
+                          >
+                            导入到会话
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+            )}
           </div>
 
           <div className="card">

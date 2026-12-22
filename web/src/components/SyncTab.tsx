@@ -4,6 +4,7 @@ import { MODEL_CATEGORIES, api, fmtBytes } from '../api'
 export default function SyncTab({
   accounts,
   allModels,
+  masterModels,
   syncCat,
   setSyncCat,
   syncChecked,
@@ -23,7 +24,8 @@ export default function SyncTab({
   onClearSyncTasks,
   isPending,
 }) {
-  const [syncSubTab, setSyncSubTab] = useState('models') // 'models' | 'workflows' | 'plugins'
+  const [syncSubTab, setSyncSubTab] = useState('models')
+  const [modelSrc, setModelSrc] = useState('user') // 'user' | 'master' // 'models' | 'workflows' | 'plugins'
   const [driveWorkflows, setDriveWorkflows] = useState([])
   const [driveWfLoading, setDriveWfLoading] = useState(false)
   const [sessionWorkflows, setSessionWorkflows] = useState([])
@@ -208,7 +210,9 @@ export default function SyncTab({
         session: s,
       }))
   )
-  const leftModels = allModels.filter((m) => syncCat === 'all' || m.category === syncCat)
+  const masterFlat = MODEL_CATEGORIES.flatMap((cat) => ((masterModels && masterModels[cat]) || []).map((m) => ({ ...m, category: cat })))
+  const sourceModels = modelSrc === 'master' ? masterFlat : allModels
+  const leftModels = sourceModels.filter((m) => syncCat === 'all' || m.category === syncCat)
   const rightModels = MODEL_CATEGORIES.flatMap((cat) =>
     (sessionModels[cat] || []).map((m) => ({ ...m, category: cat }))
   ).filter((m) => syncCat === 'all' || m.category === syncCat)
@@ -279,7 +283,17 @@ export default function SyncTab({
       <div className="grid-2">
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
-            <h2 style={{ margin: 0 }}>主仓库模型文件夹 (Drive)</h2>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <h2 style={{ margin: 0 }}>模型来源</h2>
+              <div className="seg-group">
+                <button type="button" className={`seg-btn ${modelSrc === 'user' ? 'active' : ''}`} onClick={() => setModelSrc('user')}>
+                  我的 Drive
+                </button>
+                <button type="button" className={`seg-btn ${modelSrc === 'master' ? 'active' : ''}`} onClick={() => setModelSrc('master')}>
+                  内置 Drive
+                </button>
+              </div>
+            </div>
             <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
               <button
                 className="btn btn-sm btn-primary"
