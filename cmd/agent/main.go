@@ -511,7 +511,11 @@ func runStartComfyUI(ctx context.Context, cmdID string, p CommandPayload) {
 			return
 		}
 		_ = os.Remove(zipPath)
+	} else {
+		logLine("检测到 /content/ComfyUI 已存在，跳过代码解压")
+	}
 
+	if _, err := os.Stat("/content/ComfyUI/.deps_installed"); err != nil {
 		// Install incremental requirements (skip torch/torchvision/torchaudio)
 		reqBytes, err := os.ReadFile("/content/ComfyUI/requirements.txt")
 		if err == nil {
@@ -527,9 +531,17 @@ func runStartComfyUI(ctx context.Context, cmdID string, p CommandPayload) {
 			_ = os.WriteFile("/tmp/comfy_reqs.txt", []byte(strings.Join(keep, "\n")+"\n"), 0644)
 			installedOffline := false
 			if p.ComfyWheelsID != "" && p.AccessToken != "" {
-				logLine("从 Google Drive 主仓拉取离线依赖包 comfyui-wheels.tar.gz ...")
+				logLine(fmt.Sprintf("从 Google Drive 主仓拉取离线依赖包 comfyui-wheels.tar.gz (%.1f MB) ...", float64(p.ComfyWheelsSz)/(1024*1024)))
 				wTar := "/tmp/comfyui-wheels.tar.gz"
-				if wErr := downloadDriveFile(ctx, p.AccessToken, p.ComfyWheelsID, wTar, p.ComfyWheelsSz, nil); wErr == nil {
+				lastLogPct := -20.0
+				onWheelsProg := func(done, total int64, mbps, pct float64) {
+					if pct-lastLogPct >= 20.0 || pct >= 100.0 {
+						lastLogPct = pct
+						logLine(fmt.Sprintf("  下载进度: %.0f%% (%.1f / %.1f MB · %.1f MB/s)", pct, float64(done)/(1024*1024), float64(total)/(1024*1024), mbps))
+					}
+				}
+				if wErr := downloadDriveFile(ctx, p.AccessToken, p.ComfyWheelsID, wTar, p.ComfyWheelsSz, onWheelsProg); wErr == nil {
+					logLine("正在解压 comfyui-wheels.tar.gz ...")
 					_ = os.RemoveAll("/tmp/comfy_wheels_pkg")
 					_ = os.MkdirAll("/tmp/comfy_wheels_pkg", 0755)
 					if tErr := exec.CommandContext(ctx, "tar", "-xzf", wTar, "-C", "/tmp/comfy_wheels_pkg").Run(); tErr == nil {
@@ -560,9 +572,10 @@ func runStartComfyUI(ctx context.Context, cmdID string, p CommandPayload) {
 					return
 				}
 			}
+			_ = os.WriteFile("/content/ComfyUI/.deps_installed", []byte("ok\n"), 0644)
 		}
 	} else {
-		logLine("检测到 /content/ComfyUI 已就绪，跳过解压")
+		logLine("检测到依赖已安装，跳过 pip 步骤")
 	}
 
 	if comfyAlive() {

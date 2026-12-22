@@ -59,17 +59,26 @@ type StartProxyRequest struct {
 }
 
 type JobManager struct {
-	baseDir string
-	colab   *ColabManager
-	drive   *DriveManager
-	tunnels *TunnelManager
-	auth    *AuthManager
-	mu      sync.RWMutex
-	jobs    []*Job
+	baseDir       string
+	colab         *ColabManager
+	drive         *DriveManager
+	tunnels       *TunnelManager
+	auth          *AuthManager
+	mu            sync.RWMutex
+	jobs          []*Job
+	bootstrapMu   sync.Mutex
+	bootstrapping map[string]chan struct{}
 }
 
 func NewJobManager(baseDir string, colab *ColabManager, drive *DriveManager, tunnels *TunnelManager, auth *AuthManager) *JobManager {
-	jm := &JobManager{baseDir: baseDir, colab: colab, drive: drive, tunnels: tunnels, auth: auth}
+	jm := &JobManager{
+		baseDir:       baseDir,
+		colab:         colab,
+		drive:         drive,
+		tunnels:       tunnels,
+		auth:          auth,
+		bootstrapping: make(map[string]chan struct{}),
+	}
 	if b, err := os.ReadFile(filepath.Join(baseDir, "jobs.json")); err == nil {
 		_ = json.Unmarshal(b, &jm.jobs)
 		// Mark any stale running jobs from previous process as failed
@@ -583,6 +592,36 @@ func (jm *JobManager) BootstrapAgent(ctx context.Context, acc, sid, fallbackPubl
 	rec, err := jm.tunnels.EnsureTunnel(acc, sid, sid, "")
 	if err != nil {
 		return nil, err
+	}
+
+	// Serialize concurrent BootstrapAgent calls for the same session so a second call never pkills the first agent mid-command.
+	for {
+		if jm.tunnels.IsConnected(rec.Key) {
+			pub := *rec
+			pub.Token = ""
+			pub.Connected = true
+			return &pub, nil
+		}
+		jm.bootstrapMu.Lock()
+		if waitCh, busy := jm.bootstrapping[rec.Key]; busy {
+			jm.bootstrapMu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		doneCh := make(chan struct{})
+		jm.bootstrapping[rec.Key] = doneCh
+		jm.bootstrapMu.Unlock()
+		defer func(k string, ch chan struct{}) {
+			jm.bootstrapMu.Lock()
+			delete(jm.bootstrapping, k)
+			jm.bootstrapMu.Unlock()
+			close(ch)
+		}(rec.Key, doneCh)
+		break
 	}
 	if jm.tunnels.IsConnected(rec.Key) {
 		pub := *rec

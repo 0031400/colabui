@@ -73,6 +73,7 @@ type TunnelManager struct {
 	telemetry   map[string]*AgentTelemetry  // key -> latest heartbeat telemetry
 	waiters     map[string]chan net.Conn    // cid -> waiting DialContext
 	cmdHandlers map[string]func(AgentEvent) // cmdID -> event callback
+	cmdOwners   map[string]string           // cmdID -> key (acc/sid)
 }
 
 var (
@@ -88,6 +89,7 @@ func NewTunnelManager(baseDir string) *TunnelManager {
 		telemetry:   make(map[string]*AgentTelemetry),
 		waiters:     make(map[string]chan net.Conn),
 		cmdHandlers: make(map[string]func(AgentEvent)),
+		cmdOwners:   make(map[string]string),
 	}
 	tm.load()
 	return tm
@@ -323,6 +325,7 @@ func (tm *TunnelManager) RegisterCmdHandler(cmdID string, fn func(AgentEvent)) {
 func (tm *TunnelManager) UnregisterCmdHandler(cmdID string) {
 	tm.mu.Lock()
 	delete(tm.cmdHandlers, cmdID)
+	delete(tm.cmdOwners, cmdID)
 	tm.mu.Unlock()
 }
 
@@ -332,9 +335,12 @@ func (tm *TunnelManager) SendCommand(key, cmdID string, payload any) error {
 		return err
 	}
 	line := "CMD " + cmdID + " " + base64.StdEncoding.EncodeToString(b)
-	tm.mu.RLock()
+	tm.mu.Lock()
 	ctrl, ok := tm.ctrls[key]
-	tm.mu.RUnlock()
+	if ok {
+		tm.cmdOwners[cmdID] = key
+	}
+	tm.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("会话 %s 的 Go Agent 未连接", key)
 	}
@@ -428,14 +434,37 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[agent] connected: %s", key)
 	defer func() {
 		tm.mu.Lock()
+		stillDisconnected := false
 		if cur, exists := tm.ctrls[key]; exists && cur == ctrl {
 			delete(tm.ctrls, key)
+			stillDisconnected = true
 			if rec, exists := tm.records[key]; exists {
 				rec.Connected = false
 			}
 		}
 		tm.mu.Unlock()
 		log.Printf("[agent] disconnected: %s", key)
+		if stillDisconnected {
+			go func(k string) {
+				time.Sleep(15 * time.Second)
+				tm.mu.RLock()
+				_, reconnected := tm.ctrls[k]
+				var stale []func(AgentEvent)
+				if !reconnected {
+					for cid, owner := range tm.cmdOwners {
+						if owner == k {
+							if fn := tm.cmdHandlers[cid]; fn != nil {
+								stale = append(stale, fn)
+							}
+						}
+					}
+				}
+				tm.mu.RUnlock()
+				for _, fn := range stale {
+					fn(AgentEvent{Type: "done", OK: false, Error: "Go Agent 连接断开超过 15 秒，任务已中止"})
+				}
+			}(key)
+		}
 	}()
 
 	w.Header().Set("Content-Type", "text/event-stream")
