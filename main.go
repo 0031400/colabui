@@ -53,6 +53,7 @@ func main() {
 	tunnels := NewTunnelManager(baseDir)
 	jobs := NewJobManager(baseDir, colab, drive, tunnels, auth)
 	syncQueue := NewSyncQueueManager(drive, tunnels)
+	whisper := NewWhisperManager(baseDir, tunnels, auth)
 	keepalive := NewKeepaliveManager(baseDir, 4*time.Minute)
 	keepalive.Start()
 	defer keepalive.Stop()
@@ -182,6 +183,39 @@ func main() {
 	mux.HandleFunc("GET /api/tunnel/control", tunnels.HandleControl)
 	mux.HandleFunc("GET /api/tunnel/data", tunnels.HandleData)
 	mux.HandleFunc("GET /api/agent/binary", tunnels.HandleAgentBinary)
+	whisper.RegisterRoutes(mux)
+	mux.HandleFunc("GET /api/agent/whisper/assets", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		res, err := drive.WhisperAssetsForAgent(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+	mux.HandleFunc("POST /api/agent/whisper/upload-target", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Subdir   string `json:"subdir"`
+			Filename string `json:"filename"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+			return
+		}
+		res, err := drive.WhisperUploadTarget(r.Context(), req.Subdir, req.Filename)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
 	mux.HandleFunc("POST /api/agent/heartbeat", tunnels.HandleHeartbeat)
 	mux.HandleFunc("POST /api/agent/cmd/{id}/event", tunnels.HandleAgentEvent)
 	mux.HandleFunc("POST /api/agent/output/upload-target", func(w http.ResponseWriter, r *http.Request) {

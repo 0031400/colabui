@@ -423,3 +423,56 @@ func (d *DriveManager) FindModelFile(ctx context.Context, category, filename str
 	}
 	return "", 0, errors.New("主网盘未找到模型: " + category + "/" + filename)
 }
+
+type WhisperDriveFile struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+type WhisperAssetsResp struct {
+	AccessToken string             `json:"access_token"`
+	Models      []WhisperDriveFile `json:"models"`
+	Wheels      []WhisperDriveFile `json:"wheels"`
+}
+
+func (d *DriveManager) WhisperAssetsForAgent(ctx context.Context) (*WhisperAssetsResp, error) {
+	c, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	b, err := d.runDriveAPI(c, "whisper_list")
+	if err != nil {
+		return nil, err
+	}
+	var out WhisperAssetsResp
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+type WhisperTargetResp struct {
+	AccessToken string `json:"access_token"`
+	FolderID    string `json:"folder_id"`
+	FileID      string `json:"file_id"`
+	Name        string `json:"name"`
+	Subdir      string `json:"subdir"`
+}
+
+func (d *DriveManager) WhisperUploadTarget(ctx context.Context, subdir, filename string) (*WhisperTargetResp, error) {
+	subdir = strings.TrimSpace(subdir)
+	filename = strings.TrimSpace(filename)
+	if (subdir != "models" && subdir != "wheels") || filename == "" || strings.ContainsAny(filename, `/\`) || strings.Contains(filename, "..") {
+		return nil, errors.New("非法 Whisper 网盘路径")
+	}
+	c, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	b, err := d.runDriveAPI(c, "whisper_target", subdir, filename)
+	if err != nil {
+		return nil, err
+	}
+	var out WhisperTargetResp
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

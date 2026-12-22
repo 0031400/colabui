@@ -5,6 +5,7 @@ import SyncTab from './components/SyncTab'
 import StudioTab from './components/StudioTab'
 import AccountsTab from './components/AccountsTab'
 import GalleryTab from './components/GalleryTab'
+import WhisperTab from './components/WhisperTab'
 import Modals from './components/Modals'
 
 export default function App() {
@@ -904,6 +905,16 @@ export default function App() {
         </div>
 
         <nav className="sidebar-nav">
+          <div className="nav-group-label">公共</div>
+          <button className={`nav-item ${tab === 'accounts' ? 'active' : ''}`} onClick={() => switchTab('accounts')}>
+            <span className="nav-item-left">
+              <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
+              <span>账号与会话</span>
+            </span>
+            <span className="nav-count">{accounts.length}</span>
+          </button>
+
+          <div className="nav-group-label">ComfyUI</div>
           <button className={`nav-item ${tab === 'models' ? 'active' : ''}`} onClick={() => switchTab('models')}>
             <span className="nav-item-left">
               <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /></svg>
@@ -920,14 +931,6 @@ export default function App() {
             {activeSyncCount > 0 && <span className="badge badge-amber">{activeSyncCount}</span>}
           </button>
 
-          <button className={`nav-item ${tab === 'accounts' ? 'active' : ''}`} onClick={() => switchTab('accounts')}>
-            <span className="nav-item-left">
-              <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
-              <span>账号与会话</span>
-            </span>
-            <span className="nav-count">{accounts.length}</span>
-          </button>
-
           <button className={`nav-item ${tab === 'studio' ? 'active' : ''}`} onClick={() => switchTab('studio')}>
             <span className="nav-item-left">
               <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z" /></svg>
@@ -941,6 +944,14 @@ export default function App() {
               <span>成品图库</span>
             </span>
             <span className="nav-count">{outputs.length}</span>
+          </button>
+
+          <div className="nav-group-label">Faster-Whisper</div>
+          <button className={`nav-item ${tab === 'whisper' ? 'active' : ''}`} onClick={() => switchTab('whisper')}>
+            <span className="nav-item-left">
+              <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="23" /><line x1="8" y1="23" x2="16" y2="23" /></svg>
+              <span>语音转文本</span>
+            </span>
           </button>
         </nav>
 
@@ -1103,6 +1114,10 @@ export default function App() {
             onSelectLightbox={setLightbox}
             isPending={isPending}
           />
+        )}
+
+        {tab === 'whisper' && (
+          <WhisperTab accounts={accounts} />
         )}
         </main>
       </div>

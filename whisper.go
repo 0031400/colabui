@@ -1,0 +1,711 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+var validWhisperIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+type WhisperTask struct {
+	ID            string  `json:"id"`
+	Title         string  `json:"title"`
+	SourceType    string  `json:"source_type"` // upload | url
+	SourceValue   string  `json:"source_value"`
+	Filename      string  `json:"filename,omitempty"`
+	FileSize      int64   `json:"file_size,omitempty"`
+	Account       string  `json:"account"`
+	SID           string  `json:"sid"`
+	Model         string  `json:"model"`
+	ComputeType   string  `json:"compute_type"`
+	Language      string  `json:"language"`
+	VADFilter     bool    `json:"vad_filter"`
+	InitialPrompt string  `json:"initial_prompt,omitempty"`
+	Status        string  `json:"status"` // queued | running | completed | failed | canceled
+	Stage         string  `json:"stage,omitempty"`
+	Pct           float64 `json:"pct"`
+	Error         string  `json:"error,omitempty"`
+	Logs          string  `json:"logs,omitempty"`
+	Duration      float64 `json:"duration,omitempty"`
+	Segments      int     `json:"segments,omitempty"`
+	DetectedLang  string  `json:"detected_lang,omitempty"`
+	CreatedAt     string  `json:"created_at"`
+	UpdatedAt     string  `json:"updated_at"`
+
+	uploadPath string
+}
+
+type WhisperTranscriptMeta struct {
+	ID           string  `json:"id"`
+	Title        string  `json:"title"`
+	SourceType   string  `json:"source_type"`
+	SourceValue  string  `json:"source_value"`
+	Account      string  `json:"account"`
+	SID          string  `json:"sid"`
+	Model        string  `json:"model"`
+	Language     string  `json:"language"`
+	DetectedLang string  `json:"detected_lang,omitempty"`
+	Duration     float64 `json:"duration,omitempty"`
+	Segments     int     `json:"segments,omitempty"`
+	TxtBytes     int64   `json:"txt_bytes"`
+	SrtBytes     int64   `json:"srt_bytes"`
+	CreatedAt    string  `json:"created_at"`
+}
+
+type WhisperManager struct {
+	baseDir       string
+	uploadDir     string
+	transcriptDir string
+	tasksPath     string
+	tunnels       *TunnelManager
+	auth          *AuthManager
+
+	mu      sync.RWMutex
+	tasks   map[string]*WhisperTask
+	cancels map[string]context.CancelFunc
+}
+
+func NewWhisperManager(baseDir string, tunnels *TunnelManager, auth *AuthManager) *WhisperManager {
+	dataDir := filepath.Join(baseDir, "data")
+	uploadDir := filepath.Join(dataDir, "whisper_uploads")
+	transcriptDir := filepath.Join(dataDir, "transcripts")
+	_ = os.MkdirAll(uploadDir, 0o700)
+	_ = os.MkdirAll(transcriptDir, 0o700)
+
+	wm := &WhisperManager{
+		baseDir:       baseDir,
+		uploadDir:     uploadDir,
+		transcriptDir: transcriptDir,
+		tasksPath:     filepath.Join(dataDir, "whisper_tasks.json"),
+		tunnels:       tunnels,
+		auth:          auth,
+		tasks:         make(map[string]*WhisperTask),
+		cancels:       make(map[string]context.CancelFunc),
+	}
+	wm.loadTasks()
+	return wm
+}
+
+func (wm *WhisperManager) loadTasks() {
+	b, err := os.ReadFile(wm.tasksPath)
+	if err != nil {
+		return
+	}
+	var list []*WhisperTask
+	if json.Unmarshal(b, &list) != nil {
+		return
+	}
+	now := time.Now().Format(time.RFC3339)
+	for _, t := range list {
+		if t.ID == "" {
+			continue
+		}
+		if t.Status == "queued" || t.Status == "running" {
+			t.Status = "failed"
+			t.Error = "服务重启导致任务中断"
+			t.UpdatedAt = now
+		}
+		wm.tasks[t.ID] = t
+	}
+}
+
+func (wm *WhisperManager) saveTasksLocked() {
+	list := make([]*WhisperTask, 0, len(wm.tasks))
+	for _, t := range wm.tasks {
+		list = append(list, t)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].CreatedAt > list[j].CreatedAt
+	})
+	if len(list) > 100 {
+		list = list[:100]
+	}
+	b, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(wm.tasksPath, b, 0o600)
+}
+
+func sanitizeWhisperFilename(name string) string {
+	base := filepath.Base(strings.TrimSpace(name))
+	if base == "" || base == "." || base == "/" {
+		return "media.mp4"
+	}
+	var sb strings.Builder
+	for _, r := range base {
+		if r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|' || r < 32 {
+			sb.WriteByte('_')
+		} else {
+			sb.WriteRune(r)
+		}
+	}
+	res := strings.TrimSpace(sb.String())
+	if res == "" {
+		return "media.mp4"
+	}
+	return res
+}
+
+func (wm *WhisperManager) resolveUploadPath(id, filename string) string {
+	return filepath.Join(wm.uploadDir, id+"_"+sanitizeWhisperFilename(filename))
+}
+
+func (wm *WhisperManager) ListTasks() []*WhisperTask {
+	wm.mu.RLock()
+	defer wm.mu.RUnlock()
+	out := make([]*WhisperTask, 0, len(wm.tasks))
+	for _, t := range wm.tasks {
+		cp := *t
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
+	return out
+}
+
+func (wm *WhisperManager) GetTask(id string) (*WhisperTask, bool) {
+	wm.mu.RLock()
+	defer wm.mu.RUnlock()
+	t, ok := wm.tasks[id]
+	if !ok {
+		return nil, false
+	}
+	cp := *t
+	return &cp, true
+}
+
+func (wm *WhisperManager) CreateTask(task *WhisperTask) error {
+	if !validWhisperIDRe.MatchString(task.ID) {
+		return errors.New("无效的任务 ID")
+	}
+	key := task.Account + "/" + task.SID
+	if !wm.tunnels.IsConnected(key) {
+		return fmt.Errorf("会话 %s 的 Go Agent 未在线", key)
+	}
+	if task.Model == "" {
+		task.Model = "large-v3-turbo"
+	}
+	if task.ComputeType == "" {
+		task.ComputeType = "float16"
+	}
+	if task.Language == "" {
+		task.Language = "zh"
+	}
+	now := time.Now().Format(time.RFC3339)
+	task.Status = "queued"
+	task.Stage = "等待下发"
+	task.Pct = 0
+	task.CreatedAt = now
+	task.UpdatedAt = now
+
+	wm.mu.Lock()
+	wm.tasks[task.ID] = task
+	wm.saveTasksLocked()
+	wm.mu.Unlock()
+
+	go wm.runTask(task.ID)
+	return nil
+}
+
+func (wm *WhisperManager) appendLog(id, line string) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return
+	}
+	wm.mu.Lock()
+	t, ok := wm.tasks[id]
+	if ok {
+		t.Logs += line + "\n"
+		if len(t.Logs) > 32000 {
+			t.Logs = t.Logs[len(t.Logs)-24000:]
+		}
+		t.UpdatedAt = time.Now().Format(time.RFC3339)
+	}
+	wm.mu.Unlock()
+}
+
+func (wm *WhisperManager) cleanupUpload(id string) {
+	wm.mu.RLock()
+	t, ok := wm.tasks[id]
+	var p string
+	if ok && t.SourceType == "upload" {
+		p = wm.resolveUploadPath(t.ID, t.Filename)
+	}
+	wm.mu.RUnlock()
+	if p != "" {
+		_ = os.Remove(p)
+	}
+}
+
+func (wm *WhisperManager) runTask(id string) {
+	wm.mu.Lock()
+	t, ok := wm.tasks[id]
+	if !ok {
+		wm.mu.Unlock()
+		return
+	}
+	key := t.Account + "/" + t.SID
+	t.Status = "running"
+	t.Stage = "正在派发到 Colab"
+	t.UpdatedAt = time.Now().Format(time.RFC3339)
+	payload := map[string]any{
+		"action":         "whisper_transcribe",
+		"task_id":        t.ID,
+		"source_type":    t.SourceType,
+		"url":            t.SourceValue,
+		"filename":       t.Filename,
+		"model":          t.Model,
+		"compute_type":   t.ComputeType,
+		"language":       t.Language,
+		"vad_filter":     t.VADFilter,
+		"initial_prompt": t.InitialPrompt,
+	}
+	wm.saveTasksLocked()
+	wm.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	wm.mu.Lock()
+	wm.cancels[id] = cancel
+	wm.mu.Unlock()
+	defer func() {
+		cancel()
+		wm.mu.Lock()
+		delete(wm.cancels, id)
+		wm.mu.Unlock()
+		wm.cleanupUpload(id)
+	}()
+
+	cmdID := "wh-" + id
+	doneCh := make(chan AgentEvent, 1)
+	wm.tunnels.RegisterCmdHandler(cmdID, func(ev AgentEvent) {
+		switch ev.Type {
+		case "log":
+			wm.appendLog(id, ev.Log)
+		case "progress":
+			wm.mu.Lock()
+			if cur, exists := wm.tasks[id]; exists && cur.Status == "running" {
+				if ev.Percent > 0 {
+					cur.Pct = ev.Percent
+				}
+				if ev.Log != "" {
+					cur.Stage = ev.Log
+				}
+				cur.UpdatedAt = time.Now().Format(time.RFC3339)
+			}
+			wm.mu.Unlock()
+		case "done":
+			select {
+			case doneCh <- ev:
+			default:
+			}
+		}
+	})
+	defer wm.tunnels.UnregisterCmdHandler(cmdID)
+
+	if err := wm.tunnels.SendCommand(key, cmdID, payload); err != nil {
+		wm.finishTask(id, "failed", err.Error())
+		return
+	}
+	wm.appendLog(id, fmt.Sprintf("已派发到 %s (模型 %s / %s / %s)", key, payload["model"], payload["compute_type"], payload["language"]))
+
+	select {
+	case ev := <-doneCh:
+		if ev.OK {
+			wm.mu.Lock()
+			if cur, exists := wm.tasks[id]; exists {
+				if cur.Status != "completed" {
+					cur.Status = "completed"
+					cur.Stage = "完成"
+					cur.Pct = 100
+				}
+				cur.UpdatedAt = time.Now().Format(time.RFC3339)
+				wm.saveTasksLocked()
+			}
+			wm.mu.Unlock()
+		} else {
+			errMsg := strings.TrimSpace(ev.Error)
+			if errMsg == "" {
+				errMsg = "Agent 转写失败"
+			}
+			wm.finishTask(id, "failed", errMsg)
+		}
+	case <-ctx.Done():
+		wm.mu.RLock()
+		st := ""
+		if cur, exists := wm.tasks[id]; exists {
+			st = cur.Status
+		}
+		wm.mu.RUnlock()
+		if st == "canceled" {
+			return
+		}
+		wm.finishTask(id, "failed", "任务超时或已断开")
+	}
+}
+
+func (wm *WhisperManager) finishTask(id, status, errMsg string) {
+	wm.mu.Lock()
+	if cur, exists := wm.tasks[id]; exists {
+		cur.Status = status
+		if status == "failed" {
+			cur.Stage = "失败"
+			cur.Error = errMsg
+		} else if status == "canceled" {
+			cur.Stage = "已取消"
+		}
+		cur.UpdatedAt = time.Now().Format(time.RFC3339)
+		wm.saveTasksLocked()
+	}
+	wm.mu.Unlock()
+}
+
+func (wm *WhisperManager) CancelTask(id string) error {
+	wm.mu.Lock()
+	t, ok := wm.tasks[id]
+	if !ok {
+		wm.mu.Unlock()
+		return errors.New("任务不存在")
+	}
+	if t.Status != "queued" && t.Status != "running" {
+		wm.mu.Unlock()
+		return nil
+	}
+	t.Status = "canceled"
+	t.Stage = "已取消"
+	t.UpdatedAt = time.Now().Format(time.RFC3339)
+	cancel := wm.cancels[id]
+	wm.saveTasksLocked()
+	wm.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+func (wm *WhisperManager) SaveResult(id string, title, txt, srt, detectedLang string, duration float64, segments int) error {
+	if !validWhisperIDRe.MatchString(id) {
+		return errors.New("无效的任务 ID")
+	}
+	dir := filepath.Join(wm.transcriptDir, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	txtPath := filepath.Join(dir, "transcript.txt")
+	srtPath := filepath.Join(dir, "transcript.srt")
+	if err := os.WriteFile(txtPath, []byte(txt), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(srtPath, []byte(srt), 0o644); err != nil {
+		return err
+	}
+
+	wm.mu.Lock()
+	t := wm.tasks[id]
+	meta := WhisperTranscriptMeta{
+		ID:           id,
+		Title:        strings.TrimSpace(title),
+		DetectedLang: detectedLang,
+		Duration:     duration,
+		Segments:     segments,
+		TxtBytes:     int64(len(txt)),
+		SrtBytes:     int64(len(srt)),
+		CreatedAt:    time.Now().Format(time.RFC3339),
+	}
+	if t != nil {
+		if meta.Title == "" {
+			meta.Title = t.Title
+		}
+		meta.SourceType = t.SourceType
+		meta.SourceValue = t.SourceValue
+		meta.Account = t.Account
+		meta.SID = t.SID
+		meta.Model = t.Model
+		meta.Language = t.Language
+		t.Title = meta.Title
+		t.Duration = duration
+		t.Segments = segments
+		t.DetectedLang = detectedLang
+		t.Status = "completed"
+		t.Stage = "已保存到服务器"
+		t.Pct = 100
+		t.UpdatedAt = meta.CreatedAt
+		wm.saveTasksLocked()
+	}
+	if meta.Title == "" {
+		meta.Title = id
+	}
+	wm.mu.Unlock()
+
+	b, _ := json.MarshalIndent(meta, "", "  ")
+	return os.WriteFile(filepath.Join(dir, "meta.json"), b, 0o644)
+}
+
+func (wm *WhisperManager) ListTranscripts() []WhisperTranscriptMeta {
+	entries, err := os.ReadDir(wm.transcriptDir)
+	if err != nil {
+		return []WhisperTranscriptMeta{}
+	}
+	var out []WhisperTranscriptMeta
+	for _, e := range entries {
+		if !e.IsDir() || !validWhisperIDRe.MatchString(e.Name()) {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(wm.transcriptDir, e.Name(), "meta.json"))
+		if err != nil {
+			continue
+		}
+		var m WhisperTranscriptMeta
+		if json.Unmarshal(b, &m) == nil {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
+	if out == nil {
+		out = []WhisperTranscriptMeta{}
+	}
+	return out
+}
+
+func (wm *WhisperManager) ReadTranscript(id, format string) (string, string, error) {
+	if !validWhisperIDRe.MatchString(id) {
+		return "", "", errors.New("无效的 ID")
+	}
+	if format != "srt" {
+		format = "txt"
+	}
+	dir := filepath.Join(wm.transcriptDir, id)
+	b, err := os.ReadFile(filepath.Join(dir, "transcript."+format))
+	if err != nil {
+		return "", "", err
+	}
+	title := id
+	if mb, err := os.ReadFile(filepath.Join(dir, "meta.json")); err == nil {
+		var m WhisperTranscriptMeta
+		if json.Unmarshal(mb, &m) == nil && m.Title != "" {
+			title = m.Title
+		}
+	}
+	return title, string(b), nil
+}
+
+func (wm *WhisperManager) DeleteTranscript(id string) error {
+	if !validWhisperIDRe.MatchString(id) {
+		return errors.New("无效的 ID")
+	}
+	return os.RemoveAll(filepath.Join(wm.transcriptDir, id))
+}
+
+func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
+	// Web API
+	mux.HandleFunc("GET /api/whisper/tasks", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"tasks": wm.ListTasks()})
+	}))
+
+	mux.HandleFunc("POST /api/whisper/upload", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		// Stream multipart upload (up to 1 GB local; proxy limits apply separately)
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解析上传失败: " + err.Error()})
+			return
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请选择要上传的音视频文件"})
+			return
+		}
+		defer file.Close()
+
+		acc := strings.TrimSpace(r.FormValue("account"))
+		sid := strings.TrimSpace(r.FormValue("sid"))
+		if acc == "" || sid == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请选择在线的 Colab 会话"})
+			return
+		}
+
+		id := fmt.Sprintf("w-%d-%s", time.Now().Unix(), randomHex(3))
+		safeName := sanitizeWhisperFilename(header.Filename)
+		dstPath := wm.resolveUploadPath(id, safeName)
+		out, err := os.Create(dstPath)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存临时文件失败: " + err.Error()})
+			return
+		}
+		sz, err := io.Copy(out, file)
+		_ = out.Close()
+		if err != nil {
+			_ = os.Remove(dstPath)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "写入上传文件失败: " + err.Error()})
+			return
+		}
+
+		title := strings.TrimSuffix(safeName, filepath.Ext(safeName))
+		task := &WhisperTask{
+			ID:            id,
+			Title:         title,
+			SourceType:    "upload",
+			SourceValue:   safeName,
+			Filename:      safeName,
+			FileSize:      sz,
+			Account:       acc,
+			SID:           sid,
+			Model:         strings.TrimSpace(r.FormValue("model")),
+			ComputeType:   strings.TrimSpace(r.FormValue("compute_type")),
+			Language:      strings.TrimSpace(r.FormValue("language")),
+			VADFilter:     r.FormValue("vad_filter") != "false" && r.FormValue("vad_filter") != "0",
+			InitialPrompt: strings.TrimSpace(r.FormValue("initial_prompt")),
+			uploadPath:    dstPath,
+		}
+		if err := wm.CreateTask(task); err != nil {
+			_ = os.Remove(dstPath)
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": task})
+	}))
+
+	mux.HandleFunc("POST /api/whisper/url", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			URL           string `json:"url"`
+			Account       string `json:"account"`
+			SID           string `json:"sid"`
+			Model         string `json:"model"`
+			ComputeType   string `json:"compute_type"`
+			Language      string `json:"language"`
+			VADFilter     *bool  `json:"vad_filter"`
+			InitialPrompt string `json:"initial_prompt"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		rawURL := strings.TrimSpace(req.URL)
+		if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请输入有效的 http/https 视频链接（如 B 站链接）"})
+			return
+		}
+		if strings.TrimSpace(req.Account) == "" || strings.TrimSpace(req.SID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请选择在线的 Colab 会话"})
+			return
+		}
+		vad := true
+		if req.VADFilter != nil {
+			vad = *req.VADFilter
+		}
+		id := fmt.Sprintf("w-%d-%s", time.Now().Unix(), randomHex(3))
+		task := &WhisperTask{
+			ID:            id,
+			Title:         rawURL,
+			SourceType:    "url",
+			SourceValue:   rawURL,
+			Account:       strings.TrimSpace(req.Account),
+			SID:           strings.TrimSpace(req.SID),
+			Model:         strings.TrimSpace(req.Model),
+			ComputeType:   strings.TrimSpace(req.ComputeType),
+			Language:      strings.TrimSpace(req.Language),
+			VADFilter:     vad,
+			InitialPrompt: strings.TrimSpace(req.InitialPrompt),
+		}
+		if err := wm.CreateTask(task); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": task})
+	}))
+
+	mux.HandleFunc("POST /api/whisper/tasks/{id}/cancel", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if err := wm.CancelTask(r.PathValue("id")); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("GET /api/whisper/transcripts", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"transcripts": wm.ListTranscripts()})
+	}))
+
+	mux.HandleFunc("GET /api/whisper/transcripts/{id}", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		format := r.URL.Query().Get("format")
+		if format != "srt" {
+			format = "txt"
+		}
+		title, content, err := wm.ReadTranscript(r.PathValue("id"), format)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到转写结果"})
+			return
+		}
+		if r.URL.Query().Get("download") == "1" {
+			fname := sanitizeWhisperFilename(title) + "." + format
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fname))
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte(content))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"title": title, "format": format, "content": content})
+	}))
+
+	mux.HandleFunc("DELETE /api/whisper/transcripts/{id}", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if err := wm.DeleteTranscript(r.PathValue("id")); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	// Agent internal routes
+	mux.HandleFunc("GET /api/agent/whisper/media/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := wm.tunnels.VerifyAgentRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		id := r.PathValue("id")
+		t, ok := wm.GetTask(id)
+		if !ok || t.SourceType != "upload" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		http.ServeFile(w, r, wm.resolveUploadPath(t.ID, t.Filename))
+	})
+
+	mux.HandleFunc("POST /api/agent/whisper/result/{id}", func(w http.ResponseWriter, r *http.Request) {
+		key, ok := wm.tunnels.VerifyAgentRequest(r)
+		if !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		id := r.PathValue("id")
+		var req struct {
+			Title        string  `json:"title"`
+			Txt          string  `json:"txt"`
+			Srt          string  `json:"srt"`
+			DetectedLang string  `json:"detected_lang"`
+			Duration     float64 `json:"duration"`
+			Segments     int     `json:"segments"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid payload: " + err.Error()})
+			return
+		}
+		if err := wm.SaveResult(id, req.Title, req.Txt, req.Srt, req.DetectedLang, req.Duration, req.Segments); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		log.Printf("[whisper] %s saved transcript %s (%d segments, %.1fs)", key, id, req.Segments, req.Duration)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+}

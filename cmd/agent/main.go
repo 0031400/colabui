@@ -116,6 +116,13 @@ type CommandPayload struct {
 	DataBase64    string   `json:"data_base64,omitempty"`
 	Source        string   `json:"source,omitempty"`
 	Lines         int      `json:"lines,omitempty"`
+	TaskID        string   `json:"task_id,omitempty"`
+	SourceType    string   `json:"source_type,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	ComputeType   string   `json:"compute_type,omitempty"`
+	Language      string   `json:"language,omitempty"`
+	VADFilter     *bool    `json:"vad_filter,omitempty"`
+	InitialPrompt string   `json:"initial_prompt,omitempty"`
 }
 
 type AgentEvent struct {
@@ -283,6 +290,8 @@ func handleCommand(cmdID, b64 string) {
 		}
 	case "list_plugins":
 		runListPlugins(cmdID)
+	case "whisper_transcribe":
+		runWhisperTranscribe(ctx, cmdID, p)
 	case "pull_plugins":
 		pulled, skipped, err := pullPluginsFromDrive(ctx, p.PluginFiles, p.Overwrite, p.InstallDeps)
 		if err != nil {

@@ -402,6 +402,52 @@ def cmd_token():
     }))
 
 
+def cmd_whisper_list():
+    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+    if not creds.valid and creds.refresh_token:
+        creds.refresh(Request())
+        TOKEN_FILE.write_text(creds.to_json())
+    svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+    root_id = find_folder(svc, "root", "AI_Studio")
+    whisper_id = find_folder(svc, root_id, "whisper") if root_id else None
+    result = {"access_token": creds.token, "models": [], "wheels": []}
+    if whisper_id:
+        for sub in ("models", "wheels"):
+            sid = find_folder(svc, whisper_id, sub)
+            if not sid:
+                continue
+            q = f"'{sid}' in parents and trashed = false"
+            files = svc.files().list(q=q, fields="files(id, name, size)", pageSize=100).execute().get("files", [])
+            result[sub] = [
+                {"id": f["id"], "name": f["name"], "size_bytes": int(f.get("size", 0))}
+                for f in files
+            ]
+    print(json.dumps(result))
+
+
+def cmd_whisper_target(subdir: str, filename: str):
+    if subdir not in ("models", "wheels"):
+        raise SystemExit("Invalid whisper subdir")
+    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+    if not creds.valid and creds.refresh_token:
+        creds.refresh(Request())
+        TOKEN_FILE.write_text(creds.to_json())
+    svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+    root_id = ensure_folder(svc, "root", "AI_Studio")
+    whisper_id = ensure_folder(svc, root_id, "whisper")
+    sub_id = ensure_folder(svc, whisper_id, subdir)
+    safe_name = filename.strip().replace("\\", "/").split("/")[-1]
+    q = f"'{sub_id}' in parents and name = '{safe_name.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
+    existing = svc.files().list(q=q, fields="files(id, name)", pageSize=5).execute().get("files", [])
+    print(json.dumps({
+        "access_token": creds.token,
+        "folder_id": sub_id,
+        "file_id": existing[0]["id"] if existing else "",
+        "name": safe_name,
+        "subdir": subdir,
+    }))
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "quota":
@@ -432,5 +478,9 @@ if __name__ == "__main__":
         cmd_plugin_target(sys.argv[2])
     elif cmd == "model_target" and len(sys.argv) >= 4:
         cmd_model_target(sys.argv[2], sys.argv[3])
+    elif cmd == "whisper_list":
+        cmd_whisper_list()
+    elif cmd == "whisper_target" and len(sys.argv) >= 4:
+        cmd_whisper_target(sys.argv[2], sys.argv[3])
     else:
-        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download|token|output_folder|workflows_list|workflow_target|plugins_list|plugin_target|model_target ...")
+        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download|token|output_folder|workflows_list|workflow_target|plugins_list|plugin_target|model_target|whisper_list|whisper_target ...")
