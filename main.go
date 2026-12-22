@@ -159,9 +159,11 @@ func main() {
 			return
 		}
 		for i := range list {
+			seen := make(map[string]bool)
 			for j := range list[i].Sessions {
 				s := &list[i].Sessions[j]
 				if !s.Orphan && s.Name != "?" && s.Name != "" {
+					seen[s.Name] = true
 					key := list[i].Name + "/" + s.Name
 					s.AgentOnline = tunnels.IsConnected(key)
 					s.Telemetry = tunnels.GetTelemetry(key)
@@ -173,6 +175,33 @@ func main() {
 					s.TunnelEnabled = tunnels.IsProxyEnabled(key)
 					s.TunnelConnected = s.TunnelEnabled && s.AgentOnline
 					s.ProxyPath = fmt.Sprintf("/comfyui/%s/%s/", list[i].Name, s.Name)
+				}
+			}
+			// Synthesize any live connected Go Agent session if colab cache hasn't refreshed yet
+			for _, tr := range tunnels.ListPublic() {
+				if tr.Account == list[i].Name && tr.Connected && !seen[tr.SID] {
+					hw := tr.Hardware
+					if hw == "" && tr.Telemetry != nil && tr.Telemetry.GPUName != "" {
+						hw = tr.Telemetry.GPUName
+					}
+					if hw == "" {
+						hw = "CPU"
+					}
+					comfyRun := false
+					if tr.Telemetry != nil {
+						comfyRun = tr.Telemetry.ComfyRunning
+					}
+					list[i].Sessions = append(list[i].Sessions, ColabSession{
+						Name:            tr.SID,
+						Endpoint:        "agent-connected",
+						Hardware:        hw,
+						AgentOnline:     true,
+						ComfyRunning:    comfyRun,
+						TunnelEnabled:   tr.ProxyEnabled,
+						TunnelConnected: tr.ProxyEnabled,
+						ProxyPath:       fmt.Sprintf("/comfyui/%s/%s/", tr.Account, tr.SID),
+						Telemetry:       tr.Telemetry,
+					})
 				}
 			}
 		}
@@ -653,6 +682,7 @@ func main() {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "API 路径不存在"})
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 		http.ServeFile(w, r, filepath.Join(distDir, "index.html"))
 	})
 
