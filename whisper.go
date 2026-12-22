@@ -70,6 +70,7 @@ type WhisperManager struct {
 	uploadDir     string
 	transcriptDir string
 	tasksPath     string
+	biliCookiePath string
 	tunnels       *TunnelManager
 	auth          *AuthManager
 
@@ -87,10 +88,11 @@ func NewWhisperManager(baseDir string, tunnels *TunnelManager, auth *AuthManager
 
 	wm := &WhisperManager{
 		baseDir:       baseDir,
-		uploadDir:     uploadDir,
-		transcriptDir: transcriptDir,
-		tasksPath:     filepath.Join(dataDir, "whisper_tasks.json"),
-		tunnels:       tunnels,
+		uploadDir:      uploadDir,
+		transcriptDir:  transcriptDir,
+		tasksPath:      filepath.Join(dataDir, "whisper_tasks.json"),
+		biliCookiePath: filepath.Join(dataDir, "bilibili_cookies.txt"),
+		tunnels:        tunnels,
 		auth:          auth,
 		tasks:         make(map[string]*WhisperTask),
 		cancels:       make(map[string]context.CancelFunc),
@@ -517,7 +519,82 @@ func (wm *WhisperManager) DeleteTranscript(id string) error {
 	return os.RemoveAll(filepath.Join(wm.transcriptDir, id))
 }
 
+func normalizeBiliCookieToNetscape(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "# Netscape HTTP Cookie File") || strings.Contains(raw, "\t") {
+		return raw + "\n"
+	}
+	raw = strings.TrimPrefix(raw, "Cookie:")
+	raw = strings.TrimPrefix(raw, "cookie:")
+	var sb strings.Builder
+	sb.WriteString("# Netscape HTTP Cookie File\n")
+	for _, part := range strings.Split(raw, ";") {
+		part = strings.TrimSpace(part)
+		idx := strings.IndexByte(part, '=')
+		if idx <= 0 {
+			continue
+		}
+		k := strings.TrimSpace(part[:idx])
+		v := strings.TrimSpace(part[idx+1:])
+		if k == "" {
+			continue
+		}
+		sb.WriteString(fmt.Sprintf(".bilibili.com\tTRUE\t/\tFALSE\t2147483647\t%s\t%s\n", k, v))
+	}
+	return sb.String()
+}
+
 func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
+	// Bilibili cookie management (never echoes plaintext back to browser)
+	mux.HandleFunc("GET /api/whisper/bili-cookie", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		st, err := os.Stat(wm.biliCookiePath)
+		if err != nil || st.Size() == 0 {
+			writeJSON(w, http.StatusOK, map[string]any{"configured": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": true,
+			"updated_at": st.ModTime().Format(time.RFC3339),
+		})
+	}))
+
+	mux.HandleFunc("POST /api/whisper/bili-cookie", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Cookie string `json:"cookie"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		norm := normalizeBiliCookieToNetscape(req.Cookie)
+		if norm == "" {
+			_ = os.Remove(wm.biliCookiePath)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "configured": false})
+			return
+		}
+		if err := os.WriteFile(wm.biliCookiePath, []byte(norm), 0o600); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存 Cookie 失败: " + err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "configured": true})
+	}))
+
+	mux.HandleFunc("GET /api/agent/whisper/bili-cookie", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := wm.tunnels.VerifyAgentRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		b, err := os.ReadFile(wm.biliCookiePath)
+		if err != nil || len(b) == 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write(b)
+	})
 	// Web API
 	mux.HandleFunc("GET /api/whisper/tasks", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"tasks": wm.ListTasks()})

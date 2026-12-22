@@ -416,7 +416,29 @@ func runWhisperTranscribe(ctx context.Context, cmdID string, p CommandPayload) {
 		postEvent(cmdID, AgentEvent{Type: "progress", Percent: 18, Log: "正在通过 yt-dlp 下载音频..."})
 		postEvent(cmdID, AgentEvent{Type: "log", Log: "yt-dlp 下载: " + p.URL})
 
-		tCmd := exec.CommandContext(ctx, "yt-dlp", "--no-playlist", "--print", "title", p.URL)
+		ytBaseArgs := []string{
+			"--no-playlist",
+			"--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+			"--referer", "https://www.bilibili.com/",
+		}
+		cookieURL := fmt.Sprintf("%s/api/agent/whisper/bili-cookie?%s", publicURL, authQuery())
+		if cReq, err := http.NewRequestWithContext(ctx, "GET", cookieURL, nil); err == nil {
+			if cResp, err := apiClient.Do(cReq); err == nil {
+				if cResp.StatusCode == 200 {
+					if cb, err := io.ReadAll(io.LimitReader(cResp.Body, 512*1024)); err == nil && len(bytes.TrimSpace(cb)) > 0 {
+						cookiePath := filepath.Join(workDir, "cookies.txt")
+						if os.WriteFile(cookiePath, cb, 0o600) == nil {
+							ytBaseArgs = append(ytBaseArgs, "--cookies", cookiePath)
+							postEvent(cmdID, AgentEvent{Type: "log", Log: "已加载服务器保存的 B 站 Cookie"})
+						}
+					}
+				}
+				_ = cResp.Body.Close()
+			}
+		}
+
+		titleArgs := append(append([]string{}, ytBaseArgs...), "--print", "title", p.URL)
+		tCmd := exec.CommandContext(ctx, "yt-dlp", titleArgs...)
 		if tb, err := tCmd.Output(); err == nil {
 			t := strings.TrimSpace(string(tb))
 			if t != "" {
@@ -428,17 +450,16 @@ func runWhisperTranscribe(ctx context.Context, cmdID string, p CommandPayload) {
 		}
 
 		outTpl := filepath.Join(workDir, "audio.%(ext)s")
-		dlCmd := exec.CommandContext(ctx, "yt-dlp",
-			"--no-playlist",
-			"-x", "--audio-format", "mp3",
-			"-o", outTpl,
-			p.URL,
-		)
+		dlArgs := append(append([]string{}, ytBaseArgs...), "-x", "--audio-format", "mp3", "-o", outTpl, p.URL)
+		dlCmd := exec.CommandContext(ctx, "yt-dlp", dlArgs...)
 		out, err := dlCmd.CombinedOutput()
 		if err != nil {
 			msg := strings.TrimSpace(string(out))
 			if len(msg) > 600 {
 				msg = msg[len(msg)-600:]
+			}
+			if strings.Contains(msg, "412") {
+				msg += "\n提示：B 站对云机房 IP 触发了 412 风控，请在「Faster-Whisper → 环境配置」中填入 B 站 Cookie（如 SESSDATA=...; buvid3=...）后重试。"
 			}
 			postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: "yt-dlp 下载失败: " + msg})
 			return

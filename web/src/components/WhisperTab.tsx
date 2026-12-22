@@ -118,6 +118,9 @@ export default function WhisperTab({
 
   const [submitting, setSubmitting] = useState(false)
   const [setupBusy, setSetupBusy] = useState(false)
+  const [biliCookieInput, setBiliCookieInput] = useState('')
+  const [biliCookieStatus, setBiliCookieStatus] = useState<{ configured: boolean; updated_at?: string }>({ configured: false })
+  const [biliCookieBusy, setBiliCookieBusy] = useState(false)
   const [msg, setMsg] = useState('')
   const [tasks, setTasks] = useState<WhisperTask[]>([])
   const [transcripts, setTranscripts] = useState<TranscriptMeta[]>([])
@@ -139,10 +142,32 @@ export default function WhisperTab({
 
   async function refreshDriveAssets() {
     try {
-      const res = await api<{ models: any[]; wheels: any[] }>('/api/whisper/drive-assets')
+      const [res, ck] = await Promise.all([
+        api<{ models: any[]; wheels: any[] }>('/api/whisper/drive-assets'),
+        api<{ configured: boolean; updated_at?: string }>('/api/whisper/bili-cookie'),
+      ])
       setDriveAssets({ models: res.models || [], wheels: res.wheels || [] })
+      setBiliCookieStatus(ck || { configured: false })
     } catch {
       // ignore
+    }
+  }
+
+  async function saveBiliCookie(clear = false) {
+    setBiliCookieBusy(true)
+    setMsg('')
+    try {
+      const res = await api<{ ok: boolean; configured: boolean }>('/api/whisper/bili-cookie', {
+        method: 'POST',
+        body: JSON.stringify({ cookie: clear ? '' : biliCookieInput.trim() }),
+      })
+      setBiliCookieStatus({ configured: !!res.configured, updated_at: new Date().toISOString() })
+      setBiliCookieInput('')
+      setMsg(clear ? '已清除 B 站 Cookie' : '已保存 B 站 Cookie（yt-dlp 下载将自动携带）')
+    } catch (err: any) {
+      setMsg(`保存失败：${err.message}`)
+    } finally {
+      setBiliCookieBusy(false)
     }
   }
 
@@ -412,6 +437,48 @@ export default function WhisperTab({
 
           <div className="hint" style={{ marginTop: 12 }}>
             提示：Colab CUDA 13 镜像会自动补装 <code>nvidia-cublas-cu12</code> 并注入 <code>LD_LIBRARY_PATH</code>，同时使用 <code>ffmpeg</code> 解码音频以兼容 Python 3.13。
+          </div>
+        </div>
+      )}
+
+      {section === 'env' && (
+        <div className="card">
+          <div className="flex-between" style={{ marginBottom: 12 }}>
+            <div>
+              <h3 style={{ margin: 0 }}>B 站 Cookie（解决 412 风控）</h3>
+              <div className="hint" style={{ marginTop: 4 }}>
+                Colab 机房 IP 请求 B 站常触发 <code>HTTP 412</code>。填入浏览器复制的 Cookie 字符串（如 <code>SESSDATA=...; buvid3=...</code>）或 Netscape <code>cookies.txt</code>，保存后自动供 <code>yt-dlp</code> 使用（不回显明文）。
+              </div>
+            </div>
+            <div className="toolbar">
+              {biliCookieStatus.configured ? (
+                <span className="badge badge-green">已配置</span>
+              ) : (
+                <span className="badge">未配置</span>
+              )}
+              {biliCookieStatus.configured && (
+                <button className="btn btn-sm btn-danger" disabled={biliCookieBusy} onClick={() => saveBiliCookie(true)}>
+                  清除
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex-between" style={{ gap: 10 }}>
+            <input
+              type="password"
+              style={{ flex: 1 }}
+              placeholder="粘贴浏览器 Cookie（至少包含 SESSDATA 与 buvid3）或 Netscape cookies.txt 内容"
+              value={biliCookieInput}
+              onChange={(e) => setBiliCookieInput(e.target.value)}
+            />
+            <button
+              className="btn btn-primary"
+              disabled={biliCookieBusy || !biliCookieInput.trim()}
+              onClick={() => saveBiliCookie(false)}
+            >
+              {biliCookieBusy ? '保存中...' : '保存 Cookie'}
+            </button>
           </div>
         </div>
       )}
