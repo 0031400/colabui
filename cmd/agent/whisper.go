@@ -450,7 +450,7 @@ func runWhisperTranscribe(ctx context.Context, cmdID string, p CommandPayload) {
 		}
 
 		outTpl := filepath.Join(workDir, "audio.%(ext)s")
-		dlArgs := append(append([]string{}, ytBaseArgs...), "-x", "--audio-format", "mp3", "-o", outTpl, p.URL)
+		dlArgs := append(append([]string{}, ytBaseArgs...), "-f", "bestaudio[ext=m4a]/bestaudio/best", "-o", outTpl, p.URL)
 		dlCmd := exec.CommandContext(ctx, "yt-dlp", dlArgs...)
 		out, err := dlCmd.CombinedOutput()
 		if err != nil {
