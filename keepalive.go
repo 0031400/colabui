@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -32,18 +29,20 @@ type keepaliveEntry struct {
 
 type KeepaliveManager struct {
 	baseDir  string
+	colab    *ColabManager
 	interval time.Duration
 	mu       sync.Mutex
 	entries  map[string]*keepaliveEntry
 	stopCh   chan struct{}
 }
 
-func NewKeepaliveManager(baseDir string, interval time.Duration) *KeepaliveManager {
+func NewKeepaliveManager(baseDir string, colab *ColabManager, interval time.Duration) *KeepaliveManager {
 	if interval <= 0 {
 		interval = 4 * time.Minute
 	}
 	return &KeepaliveManager{
 		baseDir:  baseDir,
+		colab:    colab,
 		interval: interval,
 		entries:  make(map[string]*keepaliveEntry),
 		stopCh:   make(chan struct{}),
@@ -181,15 +180,8 @@ func (km *KeepaliveManager) PingNow(ctx context.Context, acc, sid string) Keepal
 
 func (km *KeepaliveManager) runPing(ctx context.Context, acc, sid string) KeepaliveStatus {
 	key := acc + "/" + sid
-	scriptPath := filepath.Join(km.baseDir, "colab_acc.sh")
-	cmd := exec.CommandContext(ctx, scriptPath, acc, "exec", "-s", sid, "--timeout", "20")
-	cmd.Dir = km.baseDir
-	cmd.Stdin = strings.NewReader("import time; print('keepalive', int(time.time()))\n")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	err := cmd.Run()
-	outStr := strings.TrimSpace(out.String())
+	outStr, err := km.colab.ExecCode(ctx, acc, sid, "import time; print('keepalive', int(time.time()))\n")
+	outStr = strings.TrimSpace(outStr)
 
 	km.mu.Lock()
 	defer km.mu.Unlock()

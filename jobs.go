@@ -256,7 +256,6 @@ func (jm *JobManager) executeGenerate(j *Job, req GenerateRequest) {
 		jm.clearCancel(j.ID)
 	}()
 
-	accSh := filepath.Join(jm.baseDir, "colab_acc.sh")
 	session := "studio"
 
 	st := jm.colab.RefreshAccount(ctx, req.Account)
@@ -269,13 +268,12 @@ func (jm *JobManager) executeGenerate(j *Job, req GenerateRequest) {
 	}
 	if !hasStudio {
 		jm.appendLog(j, fmt.Sprintf("=== 正在为 %s 分配 %s 运行时 (%s) ===", req.Account, req.Hardware, session))
-		args := []string{req.Account, "new", "-s", session}
-		if strings.ToUpper(req.Hardware) != "CPU" {
-			args = append(args, "--gpu", strings.ToUpper(req.Hardware))
-		}
-		if err := jm.runStreamCmd(ctx, j, accSh, args, ""); err != nil {
-			jm.finish(j, "failed", "分配 Colab 运行时失败，请检查该账号是否有残留会话或 GPU 配额")
+		if _, out, err := jm.colab.StartSession(ctx, req.Account, session, req.Hardware); err != nil {
+			jm.appendLog(j, out)
+			jm.finish(j, "failed", "分配 Colab 运行时失败: "+err.Error())
 			return
+		} else if out != "" {
+			jm.appendLog(j, out)
 		}
 	} else {
 		jm.appendLog(j, fmt.Sprintf("=== 复用 %s 已有运行时 (%s) ===", req.Account, session))
@@ -284,9 +282,12 @@ func (jm *JobManager) executeGenerate(j *Job, req GenerateRequest) {
 	if req.AutoStop {
 		defer func() {
 			jm.appendLog(j, "=== 自动停止并释放运行时 ===")
-			_ = jm.runStreamCmd(context.Background(), j, accSh, []string{req.Account, "stop", "-s", session}, "")
+			if out, err := jm.colab.StopSession(context.Background(), req.Account, session); err != nil {
+				jm.appendLog(j, "停止会话警告: "+err.Error())
+			} else if out != "" {
+				jm.appendLog(j, out)
+			}
 			jm.tunnels.RemoveTunnel(req.Account, session)
-			jm.colab.RefreshAccount(context.Background(), req.Account)
 		}()
 	}
 
@@ -403,19 +404,20 @@ func (jm *JobManager) executeDownload(j *Job, req DownloadModelRequest) {
 		jm.clearCancel(j.ID)
 	}()
 
-	accSh := filepath.Join(jm.baseDir, "colab_acc.sh")
 	session := "dl-worker"
 
 	jm.appendLog(j, fmt.Sprintf("=== 启动 %s 免费 CPU 容器执行离线下载 ===", req.Account))
-	if err := jm.runStreamCmd(ctx, j, accSh, []string{req.Account, "new", "-s", session}, ""); err != nil {
-		jm.finish(j, "failed", "创建下载 CPU 容器失败（请确保该账号无占满的活跃会话）")
+	if _, out, err := jm.colab.StartSession(ctx, req.Account, session, "CPU"); err != nil {
+		jm.appendLog(j, out)
+		jm.finish(j, "failed", "创建下载 CPU 容器失败: "+err.Error())
 		return
+	} else if out != "" {
+		jm.appendLog(j, out)
 	}
 	defer func() {
 		jm.appendLog(j, "=== 下载结束，自动释放 CPU 容器 ===")
-		_ = jm.runStreamCmd(context.Background(), j, accSh, []string{req.Account, "stop", "-s", session}, "")
+		_, _ = jm.colab.StopSession(context.Background(), req.Account, session)
 		jm.tunnels.RemoveTunnel(req.Account, session)
-		jm.colab.RefreshAccount(context.Background(), req.Account)
 	}()
 
 	jm.appendLog(j, "=== 部署 Go Agent (colab-agent) ===")
@@ -563,11 +565,14 @@ if proc.poll() is not None:
 print("colab-agent started pid=", proc.pid)
 `, pubURL, acc, sid, rec.Token)
 
-	execCmd := exec.CommandContext(ctx, filepath.Join(jm.baseDir, "colab_acc.sh"), acc, "exec", "-s", sid, "--timeout", "45")
-	execCmd.Dir = jm.baseDir
-	execCmd.Stdin = strings.NewReader(py)
-	if out, err := execCmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("部署 Go Agent 失败: %s", strings.TrimSpace(string(out)))
+	execCtx, execCancel := context.WithTimeout(ctx, 45*time.Second)
+	defer execCancel()
+	if out, err := jm.colab.ExecCode(execCtx, acc, sid, py); err != nil {
+		msg := strings.TrimSpace(out)
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("部署 Go Agent 失败: %s", msg)
 	}
 
 	for i := 0; i < 12; i++ {
@@ -697,13 +702,16 @@ subprocess.run(["pkill", "-f", "ComfyUI/main.py"], check=False)
 subprocess.run(["pkill", "-f", "main.py --listen"], check=False)
 print("ComfyUI stopped")
 `
-	cmd := exec.CommandContext(ctx, filepath.Join(jm.baseDir, "colab_acc.sh"), acc, "exec", "-s", sid, "--timeout", "30")
-	cmd.Dir = jm.baseDir
-	cmd.Stdin = strings.NewReader(py)
-	out, err := cmd.CombinedOutput()
+	execCtx, execCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer execCancel()
+	out, err := jm.colab.ExecCode(execCtx, acc, sid, py)
 	jm.colab.SetComfyRunning(acc, sid, false)
 	if err != nil {
-		return fmt.Errorf("关闭 ComfyUI 失败: %s", strings.TrimSpace(string(out)))
+		msg := strings.TrimSpace(out)
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("关闭 ComfyUI 失败: %s", msg)
 	}
 	return nil
 }

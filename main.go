@@ -54,7 +54,7 @@ func main() {
 	jobs := NewJobManager(baseDir, colab, drive, tunnels, auth)
 	syncQueue := NewSyncQueueManager(drive, tunnels)
 	whisper := NewWhisperManager(baseDir, tunnels, auth)
-	keepalive := NewKeepaliveManager(baseDir, 4*time.Minute)
+	keepalive := NewKeepaliveManager(baseDir, colab, 4*time.Minute)
 	keepalive.Start()
 	defer keepalive.Stop()
 
