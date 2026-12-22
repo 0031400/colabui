@@ -692,7 +692,16 @@ func (tm *TunnelManager) ProxyTo(w http.ResponseWriter, r *http.Request, acc, si
 					trimmed = "/" + trimmed
 				}
 				req.URL.Path = trimmed
-				req.URL.RawPath = ""
+				if req.URL.RawPath != "" {
+					rawTrimmed := strings.TrimPrefix(req.URL.RawPath, stripPrefix)
+					if rawTrimmed == "" {
+						rawTrimmed = "/"
+					}
+					if !strings.HasPrefix(rawTrimmed, "/") {
+						rawTrimmed = "/" + rawTrimmed
+					}
+					req.URL.RawPath = rawTrimmed
+				}
 			}
 		},
 		Transport: &http.Transport{
