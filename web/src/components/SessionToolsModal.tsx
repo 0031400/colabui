@@ -55,6 +55,7 @@ export default function SessionToolsModal({ session, onClose }) {
   const [remoteLogText, setRemoteLogText] = useState('')
   const [logLoading, setLogLoading] = useState(false)
   const [logErr, setLogErr] = useState('')
+  const [logWsStatus, setLogWsStatus] = useState<'idle' | 'connecting' | 'connected' | 'closed'>('idle')
   const logBoxRef = useRef<HTMLDivElement | null>(null)
 
   // Interactive PTY WebShell state
@@ -94,11 +95,45 @@ export default function SessionToolsModal({ session, onClose }) {
 
   useEffect(() => {
     if (tab !== 'logs') return
-    fetchLogs(false)
-    if (!liveRefresh) return
-    const t = setInterval(() => fetchLogs(true), 2500)
-    return () => clearInterval(t)
-  }, [tab, liveRefresh, fetchLogs])
+    if (!liveRefresh) {
+      setLogWsStatus('idle')
+      fetchLogs(false)
+      return
+    }
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const wsUrl = `${proto}//${window.location.host}${base}/logs/ws?source=${encodeURIComponent(logSource)}`
+    setLogWsStatus('connecting')
+    setLogErr('')
+    const ws = new WebSocket(wsUrl)
+    ws.onopen = () => setLogWsStatus('connected')
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data))
+        if (msg.type === 'init') {
+          setServerLogs(Array.isArray(msg.entries) ? msg.entries : [])
+        } else if (msg.type === 'entry' && msg.entry) {
+          setServerLogs((prev) => [...prev.slice(-999), msg.entry])
+        } else if (msg.type === 'remote_init') {
+          const lines = Array.isArray(msg.lines) ? msg.lines.map(cleanAnsi) : []
+          setRemoteLogText(lines.join('\n'))
+        } else if (msg.type === 'remote_append') {
+          const add = Array.isArray(msg.lines) ? msg.lines.map(cleanAnsi) : []
+          if (add.length > 0) {
+            setRemoteLogText((prev) => {
+              const combined = prev ? `${prev}\n${add.join('\n')}` : add.join('\n')
+              const arr = combined.split('\n')
+              return arr.length > 1000 ? arr.slice(arr.length - 1000).join('\n') : combined
+            })
+          }
+        }
+      } catch {}
+    }
+    ws.onerror = () => setLogWsStatus('closed')
+    ws.onclose = () => setLogWsStatus('closed')
+    return () => {
+      try { ws.close() } catch {}
+    }
+  }, [tab, liveRefresh, logSource, base, fetchLogs])
 
   useEffect(() => {
     if (tab === 'logs' && autoScroll && logBoxRef.current) {
@@ -355,6 +390,11 @@ export default function SessionToolsModal({ session, onClose }) {
                 ))}
               </div>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                {liveRefresh && (
+                  <span className={`badge ${logWsStatus === 'connected' ? 'badge-green' : logWsStatus === 'connecting' ? 'badge-amber' : ''}`}>
+                    {logWsStatus === 'connected' ? 'WS 实时推送' : logWsStatus === 'connecting' ? 'WS 连接中...' : 'WS 已断开'}
+                  </span>
+                )}
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, cursor: 'pointer' }}>
                   <input type="checkbox" style={{ width: 14, height: 14 }} checked={liveRefresh} onChange={(e) => setLiveRefresh(e.target.checked)} />
                   实时更新

@@ -423,6 +423,11 @@ func main() {
 				if len(parts) >= 3 {
 					go handlePTY(parts[0], parts[1], parts[2])
 				}
+			} else if strings.HasPrefix(line, "LOGTAIL ") {
+				parts := strings.Fields(strings.TrimPrefix(line, "LOGTAIL "))
+				if len(parts) >= 2 {
+					go handleLogTail(parts[0], parts[1])
+				}
 			} else if strings.HasPrefix(line, "CMD ") {
 				parts := strings.SplitN(strings.TrimPrefix(line, "CMD "), " ", 2)
 				if len(parts) == 2 {

@@ -413,6 +413,14 @@ func main() {
 		handleAgentPTYWS(tunnels, w, r)
 	})
 
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/logs/ws", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		handleBrowserLogsWS(tunnels, w, r)
+	}))
+
+	mux.HandleFunc("GET /api/agent/logtail/{id}", func(w http.ResponseWriter, r *http.Request) {
+		handleAgentLogTailWS(tunnels, w, r)
+	})
+
 	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/shell/exec", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("name") + "/" + r.PathValue("sid")
 		var req struct {

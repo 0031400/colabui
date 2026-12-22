@@ -21,6 +21,7 @@ type SessionLogStore struct {
 	baseDir string
 	mu      sync.RWMutex
 	entries map[string][]SessionLogEntry
+	subs    map[string]map[chan SessionLogEntry]struct{}
 }
 
 var sessionLogs = NewSessionLogStore("/home/lxz/service/colabui")
@@ -29,7 +30,30 @@ func NewSessionLogStore(baseDir string) *SessionLogStore {
 	return &SessionLogStore{
 		baseDir: baseDir,
 		entries: make(map[string][]SessionLogEntry),
+		subs:    make(map[string]map[chan SessionLogEntry]struct{}),
 	}
+}
+
+func (s *SessionLogStore) Subscribe(key string) (chan SessionLogEntry, func()) {
+	ch := make(chan SessionLogEntry, 64)
+	s.mu.Lock()
+	if s.subs[key] == nil {
+		s.subs[key] = make(map[chan SessionLogEntry]struct{})
+	}
+	s.subs[key][ch] = struct{}{}
+	s.mu.Unlock()
+	unsub := func() {
+		s.mu.Lock()
+		if m := s.subs[key]; m != nil {
+			delete(m, ch)
+			if len(m) == 0 {
+				delete(s.subs, key)
+			}
+		}
+		s.mu.Unlock()
+		close(ch)
+	}
+	return ch, unsub
 }
 
 func (s *SessionLogStore) filePath(key string) string {
@@ -55,6 +79,12 @@ func (s *SessionLogStore) Append(key, source, line string) {
 		buf = append([]SessionLogEntry(nil), buf[len(buf)-maxSessionLogEntries:]...)
 	}
 	s.entries[key] = buf
+	for ch := range s.subs[key] {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
 	s.mu.Unlock()
 
 	p := s.filePath(key)
