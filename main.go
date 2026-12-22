@@ -1827,6 +1827,74 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": n})
 	}))
 
+	mux.HandleFunc("POST /api/jobs/clear-failed", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Type string `json:"type"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var uid int64
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			uid = u.ID
+		}
+		n := jobs.ClearFailed(uid, strings.TrimSpace(req.Type))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": n})
+	}))
+
+	mux.HandleFunc("GET /api/jobs/{id}/image", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		j := jobs.Get(id)
+		if j == nil {
+			http.Error(w, "任务不存在", http.StatusNotFound)
+			return
+		}
+		if u, ok := auth.CurrentGoogleUser(r); ok && j.UserID != u.ID {
+			http.Error(w, "无权查看该图片", http.StatusForbidden)
+			return
+		}
+		if j.OutputPath == "" {
+			http.Error(w, "该任务暂无输出图片", http.StatusNotFound)
+			return
+		}
+		cacheDir := filepath.Join(baseDir, "data", "studio_outputs")
+		_ = os.MkdirAll(cacheDir, 0o700)
+		cachePath := filepath.Join(cacheDir, j.ID+".png")
+		if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 {
+			w.Header().Set("Content-Type", "image/png")
+			http.ServeFile(w, r, cachePath)
+			return
+		}
+		key := j.Account + "/" + j.Hardware
+		if !tunnels.IsConnected(key) {
+			http.Error(w, "生成图片未缓存，且对应会话当前不在线", http.StatusBadGateway)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		script := fmt.Sprintf(`python3 - <<'PYEOF'
+import base64, sys
+p = %q
+with open(p, "rb") as f:
+    sys.stdout.write(base64.b64encode(f.read()).decode("ascii"))
+PYEOF`, j.OutputPath)
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action": "shell_exec",
+			"script": script,
+		})
+		if err != nil {
+			http.Error(w, "拉取图片失败: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		stdout, _ := ev.Data["stdout"].(string)
+		raw, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(stdout))
+		if decErr != nil || len(raw) == 0 {
+			http.Error(w, "读取图片内容失败（文件可能已被清理）", http.StatusNotFound)
+			return
+		}
+		_ = os.WriteFile(cachePath, raw, 0o600)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(raw)
+	}))
+
 	mux.HandleFunc("POST /api/jobs/generate", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		var req GenerateRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

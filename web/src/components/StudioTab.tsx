@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { fmtTime } from '../api'
 
 export default function StudioTab({
   accounts,
@@ -6,12 +7,19 @@ export default function StudioTab({
   setGen,
   onGenerate,
   jobs,
-  activeJob,
-  setSelectedJobId,
   onCancelJob,
+  onDeleteJob,
+  onClearFinishedJobs,
+  onClearFailedJobs,
   isPending,
 }) {
-  const runningGenJob = jobs.find((j) => j.type === 'generate' && j.status === 'running')
+  const [expandedLogId, setExpandedLogId] = useState('')
+  const [previewJob, setPreviewJob] = useState(null)
+
+  const genJobs = useMemo(() => (jobs || []).filter((j) => j.type === 'generate'), [jobs])
+  const runningGenJob = genJobs.find((j) => j.status === 'running')
+  const hasFailed = genJobs.some((j) => j.status === 'failed')
+  const hasFinished = genJobs.some((j) => j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled')
 
   const onlineSessions = useMemo(() => {
     const out = []
@@ -162,48 +170,146 @@ export default function StudioTab({
 
       <div className="card">
         <div className="flex-between" style={{ marginBottom: 12 }}>
-          <h2 style={{ margin: 0 }}>实时任务与日志</h2>
-          <select
-            className="select-inline"
-            style={{ maxWidth: '100%' }}
-            value={activeJob?.id || ''}
-            onChange={(e) => setSelectedJobId(e.target.value)}
-          >
-            {jobs.length === 0 && <option value="">暂无任务</option>}
-            {jobs.map((j) => (
-              <option key={j.id} value={j.id}>
-                [{j.status}] {j.summary}
-              </option>
-            ))}
-          </select>
+          <h2 style={{ margin: 0 }}>文生图任务 ({genJobs.length})</h2>
+          <div className="toolbar">
+            {hasFailed && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={isPending('jobs:clear_failed')}
+                onClick={() => onClearFailedJobs('generate')}
+              >
+                {isPending('jobs:clear_failed') ? '清理中...' : '清空失败'}
+              </button>
+            )}
+            {hasFinished && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={isPending('jobs:clear_dl')}
+                onClick={() => onClearFinishedJobs('generate')}
+              >
+                {isPending('jobs:clear_dl') ? '清理中...' : '清空全部'}
+              </button>
+            )}
+          </div>
         </div>
 
-        {activeJob ? (
-          <>
-            <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-              <span className={`badge ${activeJob.status === 'succeeded' ? 'badge-green' : activeJob.status === 'failed' ? 'badge-red' : activeJob.status === 'canceled' ? '' : 'badge-amber'}`}>
-                {activeJob.status}
-              </span>
-              <span className="badge">{activeJob.account} / {activeJob.hardware}</span>
-              {activeJob.output_path && <span className="badge badge-green">{activeJob.output_path}</span>}
-              {activeJob.status === 'running' && (
-                <button
-                  className="btn btn-sm btn-danger"
-                  style={{ marginLeft: 'auto' }}
-                  disabled={isPending(`job:cancel:${activeJob.id}`)}
-                  onClick={() => onCancelJob(activeJob.id)}
-                >
-                  {isPending(`job:cancel:${activeJob.id}`) ? '取消中...' : '取消任务'}
-                </button>
-              )}
-            </div>
-            {activeJob.error && <div className="err-text" style={{ marginBottom: 8 }}>{activeJob.error}</div>}
-            <div className="log-box">{activeJob.logs || '等待日志输出...'}</div>
-          </>
+        {genJobs.length === 0 ? (
+          <div style={{ color: 'var(--muted)', fontSize: 13.5 }}>暂无文生图任务，选择会话并提交后将显示在这里。</div>
         ) : (
-          <div style={{ color: 'var(--muted)', fontSize: 14 }}>提交生图或离线下载任务后，这里会实时显示执行日志。</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: '72vh', overflowY: 'auto' }}>
+            {genJobs.map((j) => {
+              const finished = j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled'
+              const badgeCls =
+                j.status === 'succeeded'
+                  ? 'badge-green'
+                  : j.status === 'failed'
+                    ? 'badge-red'
+                    : j.status === 'canceled'
+                      ? ''
+                      : 'badge-amber'
+              const statusLabel =
+                j.status === 'succeeded'
+                  ? '成功'
+                  : j.status === 'failed'
+                    ? '失败'
+                    : j.status === 'canceled'
+                      ? '已取消'
+                      : '执行中'
+              return (
+                <div key={j.id} className="session-card">
+                  <div className="session-head">
+                    <div className="session-title" style={{ minWidth: 0 }}>
+                      <span className={`badge ${badgeCls}`}>{statusLabel}</span>
+                      <span style={{ wordBreak: 'break-word' }}>{j.summary}</span>
+                    </div>
+                    <div className="toolbar">
+                      {j.status === 'succeeded' && j.output_path && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => setPreviewJob(j)}
+                        >
+                          预览
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => setExpandedLogId(expandedLogId === j.id ? '' : j.id)}
+                      >
+                        {expandedLogId === j.id ? '收起日志' : '日志'}
+                      </button>
+                      {(j.status === 'running' || j.status === 'queued') && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          disabled={isPending(`job:cancel:${j.id}`)}
+                          onClick={() => onCancelJob(j.id)}
+                        >
+                          {isPending(`job:cancel:${j.id}`) ? '取消中...' : '取消'}
+                        </button>
+                      )}
+                      {finished && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          disabled={isPending(`job:delete:${j.id}`)}
+                          onClick={() => onDeleteJob(j.id)}
+                        >
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="session-meta">
+                    <span>{j.account} / {j.hardware}</span>
+                    {j.created_at && <span>{fmtTime(j.created_at)}</span>}
+                    {j.output_path && <span style={{ wordBreak: 'break-all' }}>{j.output_path}</span>}
+                  </div>
+                  {j.error && <div className="err-text">{j.error}</div>}
+                  {expandedLogId === j.id && <pre className="whisper-log">{j.logs || '等待日志输出...'}</pre>}
+                </div>
+              )
+            })}
+          </div>
         )}
       </div>
+
+      {previewJob && (
+        <div className="modal-backdrop" onClick={() => setPreviewJob(null)}>
+          <div className="modal" style={{ maxWidth: 720 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <strong style={{ fontSize: 14, wordBreak: 'break-word' }}>{previewJob.summary}</strong>
+              <div className="toolbar">
+                <a
+                  className="btn btn-sm btn-ghost"
+                  href={`/api/jobs/${encodeURIComponent(previewJob.id)}/image`}
+                  download={`${previewJob.id}.png`}
+                >
+                  下载
+                </a>
+                <button type="button" className="btn btn-sm" onClick={() => setPreviewJob(null)}>
+                  关闭
+                </button>
+              </div>
+            </div>
+            <div style={{ marginTop: 12, textAlign: 'center' }}>
+              <img
+                src={`/api/jobs/${encodeURIComponent(previewJob.id)}/image`}
+                alt={previewJob.summary}
+                style={{ maxWidth: '100%', maxHeight: '70vh', borderRadius: 10, display: 'inline-block' }}
+              />
+              {previewJob.output_path && (
+                <div className="hint" style={{ marginTop: 8, wordBreak: 'break-all' }}>
+                  {previewJob.output_path}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -589,6 +589,25 @@ export default function App() {
     })
   }
 
+  async function onClearFailedJobs(type = '') {
+    return runAction('jobs:clear_failed', async () => {
+      try {
+        await api('/api/jobs/clear-failed', {
+          method: 'POST',
+          body: JSON.stringify({ type }),
+        })
+        setJobs((prev) =>
+          prev.filter((j) => {
+            const typeMatch = !type || j.type === type
+            return !(j.status === 'failed' && typeMatch)
+          }),
+        )
+      } catch (err) {
+        alert(err.message)
+      }
+    })
+  }
+
   async function onConfirmRename(e) {
     e.preventDefault()
     if (!renameTarget) return
@@ -1314,9 +1333,10 @@ export default function App() {
             setGen={setGen}
             onGenerate={onGenerate}
             jobs={jobs}
-            activeJob={activeJob}
-            setSelectedJobId={setSelectedJobId}
             onCancelJob={onCancelJob}
+            onDeleteJob={onDeleteJob}
+            onClearFinishedJobs={onClearFinishedJobs}
+            onClearFailedJobs={onClearFailedJobs}
             isPending={isPending}
           />
         )}

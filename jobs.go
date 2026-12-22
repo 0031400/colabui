@@ -1243,7 +1243,9 @@ func (jm *JobManager) Delete(id string) error {
 	jm.jobs = append(jm.jobs[:idx], jm.jobs[idx+1:]...)
 	jm.saveLocked()
 	db := jm.db
+	baseDir := jm.baseDir
 	jm.mu.Unlock()
+	_ = os.Remove(filepath.Join(baseDir, "data", "studio_outputs", id+".png"))
 	if db != nil {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -1280,4 +1282,33 @@ func (jm *JobManager) ClearFinished(userID int64, jobType string) int {
 		}()
 	}
 	return removed
+}
+
+func (jm *JobManager) ClearFailed(userID int64, jobType string) int {
+	jm.mu.Lock()
+	kept := make([]*Job, 0, len(jm.jobs))
+	var removedIDs []string
+	for _, j := range jm.jobs {
+		ownerMatch := j.UserID == userID
+		typeMatch := jobType == "" || j.Type == jobType
+		if j.Status == "failed" && ownerMatch && typeMatch {
+			removedIDs = append(removedIDs, j.ID)
+			continue
+		}
+		kept = append(kept, j)
+	}
+	jm.jobs = kept
+	jm.saveLocked()
+	db := jm.db
+	jm.mu.Unlock()
+	if db != nil && len(removedIDs) > 0 {
+		go func(ids []string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			for _, id := range ids {
+				_ = db.DeleteTaskSnapshot(ctx, id)
+			}
+		}(removedIDs)
+	}
+	return len(removedIDs)
 }
