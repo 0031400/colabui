@@ -216,11 +216,44 @@ with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf-8") as fm:
 print(json.dumps({"type": "done", "pct": 96, "meta": meta}), flush=True)
 `
 
+func collectNvidiaLibDirs(ctx context.Context) string {
+	py := `import glob, site, os
+dirs = []
+for sp in site.getsitepackages() + [site.getusersitepackages()]:
+    for p in glob.glob(os.path.join(sp, "nvidia", "*", "lib")):
+        if os.path.isdir(p) and p not in dirs:
+            dirs.append(p)
+print(":".join(dirs))`
+	out, err := exec.CommandContext(ctx, "python3", "-c", py).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func hasLibCublas12(ctx context.Context) bool {
+	py := `import glob, site, os, ctypes
+found = False
+try:
+    ctypes.CDLL("libcublas.so.12")
+    found = True
+except OSError:
+    pass
+if not found:
+    for sp in site.getsitepackages() + [site.getusersitepackages()]:
+        if glob.glob(os.path.join(sp, "nvidia", "cublas", "lib", "libcublas.so.12*")):
+            found = True
+            break
+raise SystemExit(0 if found else 1)`
+	return exec.CommandContext(ctx, "python3", "-c", py).Run() == nil
+}
+
 func ensureWhisperDepsFromDrive(ctx context.Context, cmdID string, assets *whisperAssetsResp, needYtDlp bool) error {
 	needFW := exec.CommandContext(ctx, "python3", "-c", "import faster_whisper").Run() != nil
 	_, ytErr := exec.LookPath("yt-dlp")
 	needYT := needYtDlp && ytErr != nil
-	if !needFW && !needYT {
+	needCu12 := !hasLibCublas12(ctx)
+	if !needFW && !needYT && !needCu12 {
 		return nil
 	}
 
@@ -229,7 +262,17 @@ func ensureWhisperDepsFromDrive(ctx context.Context, cmdID string, assets *whisp
 	_ = os.MkdirAll(tmpDir, 0o755)
 	defer os.RemoveAll(tmpDir)
 
-	// 1. Try restoring wheels archive from Drive
+	// 1. If only libcublas.so.12 is missing (e.g. Colab CUDA 13 image), install nvidia-cublas-cu12 quickly
+	if !needFW && !needYT && needCu12 {
+		postEvent(cmdID, AgentEvent{Type: "progress", Percent: 8, Log: "正在补装 CUDA 12 运行库 (nvidia-cublas-cu12)..."})
+		if out, err := exec.CommandContext(ctx, "python3", "-m", "pip", "install", "-q", "nvidia-cublas-cu12").CombinedOutput(); err != nil {
+			return fmt.Errorf("安装 nvidia-cublas-cu12 失败: %s", strings.TrimSpace(string(out)))
+		}
+		postEvent(cmdID, AgentEvent{Type: "log", Log: "已安装 nvidia-cublas-cu12"})
+		return nil
+	}
+
+	// 2. Try restoring wheels archive from Drive
 	if assets != nil {
 		if wf, ok := findDriveFile(assets.Wheels, whisperWheelsArchive); ok && wf.ID != "" {
 			postEvent(cmdID, AgentEvent{Type: "progress", Percent: 4, Log: "正在从 Drive 拉取 Whisper 依赖库..."})
@@ -241,6 +284,10 @@ func ensureWhisperDepsFromDrive(ctx context.Context, cmdID string, assets *whisp
 					instArgs := []string{"-m", "pip", "install", "-q", "--no-index", "--find-links", extractDir, "faster-whisper", "yt-dlp"}
 					if out, err := exec.CommandContext(ctx, "python3", instArgs...).CombinedOutput(); err == nil {
 						postEvent(cmdID, AgentEvent{Type: "log", Log: "已从 Drive 离线安装 faster-whisper + yt-dlp"})
+						if !hasLibCublas12(ctx) {
+							postEvent(cmdID, AgentEvent{Type: "progress", Percent: 8, Log: "正在补装 CUDA 12 运行库 (nvidia-cublas-cu12)..."})
+							_, _ = exec.CommandContext(ctx, "python3", "-m", "pip", "install", "-q", "nvidia-cublas-cu12").CombinedOutput()
+						}
 						return nil
 					} else {
 						postEvent(cmdID, AgentEvent{Type: "log", Log: "Drive 离线依赖安装未完整成功，回退到 PyPI: " + strings.TrimSpace(string(out))})
@@ -250,14 +297,14 @@ func ensureWhisperDepsFromDrive(ctx context.Context, cmdID string, assets *whisp
 		}
 	}
 
-	// 2. Fallback to PyPI download + install, then archive wheels to Drive
-	postEvent(cmdID, AgentEvent{Type: "progress", Percent: 5, Log: "正在下载并安装 faster-whisper + yt-dlp（首次完成后将缓存到 Drive）..."})
+	// 3. Fallback to PyPI download + install, then archive wheels to Drive
+	postEvent(cmdID, AgentEvent{Type: "progress", Percent: 5, Log: "正在下载并安装 faster-whisper + yt-dlp + nvidia-cublas-cu12（首次完成后将缓存到 Drive）..."})
 	dlDir := filepath.Join(tmpDir, "dl_wheels")
 	_ = os.MkdirAll(dlDir, 0o755)
-	if out, err := exec.CommandContext(ctx, "python3", "-m", "pip", "download", "-q", "-d", dlDir, "faster-whisper", "yt-dlp").CombinedOutput(); err == nil {
-		if out2, err2 := exec.CommandContext(ctx, "python3", "-m", "pip", "install", "-q", "--no-index", "--find-links", dlDir, "faster-whisper", "yt-dlp").CombinedOutput(); err2 != nil {
+	if out, err := exec.CommandContext(ctx, "python3", "-m", "pip", "download", "-q", "-d", dlDir, "faster-whisper", "yt-dlp", "nvidia-cublas-cu12").CombinedOutput(); err == nil {
+		if out2, err2 := exec.CommandContext(ctx, "python3", "-m", "pip", "install", "-q", "--no-index", "--find-links", dlDir, "faster-whisper", "yt-dlp", "nvidia-cublas-cu12").CombinedOutput(); err2 != nil {
 			postEvent(cmdID, AgentEvent{Type: "log", Log: "离线安装失败，改用在线安装: " + strings.TrimSpace(string(out2))})
-			if out3, err3 := exec.CommandContext(ctx, "python3", "-m", "pip", "install", "-q", "faster-whisper", "yt-dlp").CombinedOutput(); err3 != nil {
+			if out3, err3 := exec.CommandContext(ctx, "python3", "-m", "pip", "install", "-q", "faster-whisper", "yt-dlp", "nvidia-cublas-cu12").CombinedOutput(); err3 != nil {
 				return fmt.Errorf("安装依赖失败: %s", strings.TrimSpace(string(out3)))
 			}
 		}
@@ -271,7 +318,7 @@ func ensureWhisperDepsFromDrive(ctx context.Context, cmdID string, assets *whisp
 		postEvent(cmdID, AgentEvent{Type: "log", Log: "pip download 失败，改用在线安装: " + strings.TrimSpace(string(out))})
 	}
 
-	out, err := exec.CommandContext(ctx, "python3", "-m", "pip", "install", "-q", "faster-whisper", "yt-dlp").CombinedOutput()
+	out, err := exec.CommandContext(ctx, "python3", "-m", "pip", "install", "-q", "faster-whisper", "yt-dlp", "nvidia-cublas-cu12").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("安装依赖失败 (%s): %s", err, strings.TrimSpace(string(out)))
 	}
@@ -467,6 +514,13 @@ func runWhisperTranscribe(ctx context.Context, cmdID string, p CommandPayload) {
 	})
 
 	pyCmd := exec.CommandContext(ctx, "python3", "-u", scriptPath, string(cfgBytes))
+	if nvDirs := collectNvidiaLibDirs(ctx); nvDirs != "" {
+		curLD := os.Getenv("LD_LIBRARY_PATH")
+		if curLD != "" {
+			nvDirs = nvDirs + ":" + curLD
+		}
+		pyCmd.Env = append(os.Environ(), "LD_LIBRARY_PATH="+nvDirs)
+	}
 	stdout, err := pyCmd.StdoutPipe()
 	if err != nil {
 		postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: err.Error()})
