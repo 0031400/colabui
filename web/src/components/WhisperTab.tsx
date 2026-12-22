@@ -784,7 +784,7 @@ export default function WhisperTab({
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {PRESET_MODELS.map((m) => {
-                const cached = driveAssets.models.find((f) => f.name === `${m.name}.tar.gz`)
+                const cached = driveAssets.models.find((f) => f.name === m.name)
                 return (
                   <div key={m.name} className="session-card">
                     <div className="session-head">

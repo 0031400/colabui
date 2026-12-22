@@ -339,11 +339,7 @@ func ensureWhisperModelFromDrive(ctx context.Context, cmdID string, assets *whis
 		return localDir, nil
 	}
 
-	archiveName := key + ".tar.gz"
-	tmpArchive := filepath.Join(whisperModelsRoot, archiveName+".tmp")
-	defer os.Remove(tmpArchive)
-
-	// 1. Prefer uncompressed model folder from Drive (no tar/gzip overhead)
+	// 1. Download uncompressed model folder from Drive
 	if assets != nil {
 		if md, ok := findDriveFile(assets.Models, key); ok && md.IsDir && len(md.Files) > 0 {
 			postEvent(cmdID, AgentEvent{Type: "progress", Percent: 12, Log: fmt.Sprintf("正在从 Drive 直拉未压缩模型 %s...", modelName)})
@@ -363,25 +359,11 @@ func ensureWhisperModelFromDrive(ctx context.Context, cmdID string, assets *whis
 					}
 				}
 			}
-			postEvent(cmdID, AgentEvent{Type: "log", Log: "从 Drive 恢复未压缩模型失败，尝试压缩包回退"})
-		}
-		// Fallback: legacy .tar.gz archive
-		if mf, ok := findDriveFile(assets.Models, archiveName); ok && mf.ID != "" {
-			postEvent(cmdID, AgentEvent{Type: "progress", Percent: 12, Log: fmt.Sprintf("正在从 Drive 拉取模型 %s...", modelName)})
-			if err := downloadDriveFile(ctx, assets.AccessToken, mf.ID, tmpArchive, mf.SizeBytes, nil); err == nil {
-				_ = os.RemoveAll(localDir)
-				if err := exec.CommandContext(ctx, "tar", "-xzf", tmpArchive, "-C", whisperModelsRoot).Run(); err == nil {
-					if st, err := os.Stat(marker); err == nil && st.Size() > 1024*1024 {
-						postEvent(cmdID, AgentEvent{Type: "log", Log: "已从 Drive 恢复模型: " + modelName})
-						return localDir, nil
-					}
-				}
-			}
 			postEvent(cmdID, AgentEvent{Type: "log", Log: "从 Drive 恢复模型失败，改用 HuggingFace 下载"})
 		}
 	}
 
-	// 2. Download from HuggingFace directly into localDir, then cache tar.gz to Drive
+	// 2. Download from HuggingFace directly into localDir, then upload uncompressed files to Drive
 	postEvent(cmdID, AgentEvent{Type: "progress", Percent: 14, Log: fmt.Sprintf("首次下载模型 %s（完成后将缓存到 Drive）...", modelName)})
 	_ = os.RemoveAll(localDir)
 	dlPy := `import sys
@@ -392,9 +374,15 @@ download_model(sys.argv[1], output_dir=sys.argv[2])
 		return "", fmt.Errorf("下载模型 %s 失败: %s", modelName, strings.TrimSpace(string(out)))
 	}
 
-	if err := exec.CommandContext(ctx, "tar", "-czf", tmpArchive, "-C", whisperModelsRoot, key).Run(); err == nil {
-		postEvent(cmdID, AgentEvent{Type: "log", Log: fmt.Sprintf("正在上传模型缓存到 Drive: %s...", archiveName)})
-		uploadWhisperAssetToDrive(ctx, cmdID, "models", archiveName, tmpArchive)
+	if entries, err := os.ReadDir(localDir); err == nil {
+		postEvent(cmdID, AgentEvent{Type: "log", Log: fmt.Sprintf("正在上传未压缩模型缓存到 Drive: %s/...", key)})
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			rel := key + "/" + e.Name()
+			uploadWhisperAssetToDrive(ctx, cmdID, "models", rel, filepath.Join(localDir, e.Name()))
+		}
 	}
 	return localDir, nil
 }

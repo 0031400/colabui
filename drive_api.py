@@ -499,12 +499,18 @@ def cmd_whisper_target(subdir: str, filename: str):
     root_id = ensure_folder(svc, "root", "AI_Studio")
     whisper_id = ensure_folder(svc, root_id, "whisper")
     sub_id = ensure_folder(svc, whisper_id, subdir)
-    safe_name = filename.strip().replace("\\", "/").split("/")[-1]
-    q = f"'{sub_id}' in parents and name = '{safe_name.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
+    parts = [seg.strip() for seg in filename.strip().replace("\\", "/").split("/") if seg.strip() and seg.strip() not in (".", "..")]
+    if not parts:
+        raise SystemExit("Invalid whisper filename")
+    target_folder_id = sub_id
+    if len(parts) >= 2:
+        target_folder_id = ensure_folder(svc, sub_id, parts[-2])
+    safe_name = parts[-1]
+    q = f"'{target_folder_id}' in parents and name = '{safe_name.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
     existing = svc.files().list(q=q, fields="files(id, name)", pageSize=5).execute().get("files", [])
     print(json.dumps({
         "access_token": creds.token,
-        "folder_id": sub_id,
+        "folder_id": target_folder_id,
         "file_id": existing[0]["id"] if existing else "",
         "name": safe_name,
         "subdir": subdir,
