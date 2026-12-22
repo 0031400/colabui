@@ -28,21 +28,34 @@ const (
 )
 
 type AppConfig struct {
-	Listen        string `json:"listen"`
-	PublicURL     string `json:"public_url"`
-	Username      string `json:"username"`
-	PasswordSalt  string `json:"password_salt"`
-	PasswordHash  string `json:"password_hash"`
-	SessionSecret string `json:"session_secret"`
-	ActiveAccount string `json:"active_account"`
+	Listen             string   `json:"listen"`
+	PublicURL          string   `json:"public_url"`
+	Username           string   `json:"username"`
+	PasswordSalt       string   `json:"password_salt"`
+	PasswordHash       string   `json:"password_hash"`
+	SessionSecret      string   `json:"session_secret"`
+	ActiveAccount      string   `json:"active_account"`
+	MySQLDSN           string   `json:"mysql_dsn,omitempty"`
+	EncryptionKey      string   `json:"encryption_key,omitempty"`
+	GoogleClientID     string   `json:"google_client_id,omitempty"`
+	GoogleClientSecret string   `json:"google_client_secret,omitempty"`
+	GoogleRedirectURI  string   `json:"google_redirect_uri,omitempty"`
+	AdminEmails        []string `json:"admin_emails,omitempty"`
 }
 
 type AuthManager struct {
 	mu       sync.RWMutex
 	cfgPath  string
 	cfg      AppConfig
+	db       *DBStore
 	rateMu   sync.Mutex
 	failures map[string][]time.Time
+}
+
+func (a *AuthManager) SetDB(db *DBStore) {
+	a.mu.Lock()
+	a.db = db
+	a.mu.Unlock()
 }
 
 func randomHex(nBytes int) string {
@@ -236,7 +249,28 @@ func (a *AuthManager) verifyToken(token string) (string, bool) {
 	return fields[0], true
 }
 
+func (a *AuthManager) CurrentGoogleUser(r *http.Request) (*UserRecord, bool) {
+	a.mu.RLock()
+	db := a.db
+	a.mu.RUnlock()
+	if db == nil {
+		return nil, false
+	}
+	c, err := r.Cookie(userSessionCookieName)
+	if err != nil || c.Value == "" {
+		return nil, false
+	}
+	u, err := db.GetUserBySessionToken(r.Context(), c.Value)
+	if err != nil {
+		return nil, false
+	}
+	return u, true
+}
+
 func (a *AuthManager) CurrentUser(r *http.Request) (string, bool) {
+	if u, ok := a.CurrentGoogleUser(r); ok {
+		return u.Email, true
+	}
 	c, err := r.Cookie(sessionCookieName)
 	if err != nil {
 		return "", false
@@ -246,6 +280,7 @@ func (a *AuthManager) CurrentUser(r *http.Request) (string, bool) {
 
 func (a *AuthManager) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if _, ok := a.CurrentUser(r); !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "请先登录"})
 			return
@@ -295,6 +330,23 @@ func (a *AuthManager) HandleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AuthManager) HandleLogout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	a.mu.RLock()
+	db := a.db
+	a.mu.RUnlock()
+	if db != nil {
+		if c, err := r.Cookie(userSessionCookieName); err == nil && c.Value != "" {
+			_ = db.DeleteSession(r.Context(), c.Value)
+		}
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     userSessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
@@ -307,15 +359,40 @@ func (a *AuthManager) HandleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AuthManager) HandleMe(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	cfg := a.Config()
+	googleEnabled := a.db != nil && strings.TrimSpace(cfg.GoogleClientID) != "" && strings.TrimSpace(cfg.GoogleClientSecret) != ""
+
+	if u, ok := a.CurrentGoogleUser(r); ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"authenticated":        true,
+			"auth_provider":        "google",
+			"google_oauth_enabled": googleEnabled,
+			"user_id":              u.ID,
+			"username":             u.Email,
+			"email":                u.Email,
+			"name":                 u.Name,
+			"avatar_url":           u.AvatarURL,
+			"role":                 u.Role,
+			"active_account":       cfg.ActiveAccount,
+		})
+		return
+	}
 	user, ok := a.CurrentUser(r)
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"authenticated":        false,
+			"google_oauth_enabled": googleEnabled,
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"authenticated":  true,
-		"username":       user,
-		"active_account": a.Config().ActiveAccount,
+		"authenticated":        true,
+		"auth_provider":        "local",
+		"google_oauth_enabled": googleEnabled,
+		"username":             user,
+		"role":                 "admin",
+		"active_account":       cfg.ActiveAccount,
 	})
 }
 

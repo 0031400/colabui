@@ -48,6 +48,20 @@ func main() {
 		fmt.Printf("========================================\n\n")
 	}
 
+	var dbStore *DBStore
+	if dsn := strings.TrimSpace(auth.Config().MySQLDSN); dsn != "" {
+		s, dbErr := OpenDBStore(dsn, auth.Config().EncryptionKey)
+		if dbErr != nil {
+			log.Printf("[mysql] init failed (continuing without DB): %v", dbErr)
+		} else {
+			dbStore = s
+			defer dbStore.Close()
+			auth.SetDB(dbStore)
+			log.Printf("[mysql] connected & schema migrated successfully")
+		}
+	}
+	googleAuth := NewGoogleAuthHandler(auth, dbStore)
+
 	colab := NewColabManager(baseDir)
 	drive := NewDriveManager(baseDir)
 	tunnels := NewTunnelManager(baseDir)
@@ -149,6 +163,9 @@ func main() {
 	mux.HandleFunc("POST /api/auth/login", auth.HandleLogin)
 	mux.HandleFunc("POST /api/auth/logout", auth.HandleLogout)
 	mux.HandleFunc("GET /api/auth/me", auth.HandleMe)
+	mux.HandleFunc("GET /auth/google/login", googleAuth.HandleLogin)
+	mux.HandleFunc("GET /auth/google/callback", googleAuth.HandleCallback)
+	mux.HandleFunc("POST /api/auth/delete-account", googleAuth.HandleDeleteAccount)
 	mux.HandleFunc("POST /api/auth/password", auth.RequireAuth(auth.HandleChangePassword))
 
 	// Config routes (public_url for reverse tunnel)
