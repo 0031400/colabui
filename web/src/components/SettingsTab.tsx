@@ -283,21 +283,11 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
                   </div>
 
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {a.colab_bound ? (
+                    {a.colab_bound && (
                       <button className="btn btn-sm" onClick={() => unbindKind(a.id, 'colab', a.email)}>解除 Colab</button>
-                    ) : (
-                      <button className="btn btn-sm" onClick={() => startColabBind(a.alias)}>绑定 Colab</button>
                     )}
-                    {a.drive_bound ? (
+                    {a.drive_bound && (
                       <button className="btn btn-sm" onClick={() => unbindKind(a.id, 'drive', a.email)}>解除 Drive</button>
-                    ) : (
-                      <a
-                        className="btn btn-sm"
-                        href={`/auth/google/bind-drive?alias=${encodeURIComponent(a.alias)}`}
-                        style={{ textDecoration: 'none' }}
-                      >
-                        授权 Drive
-                      </a>
                     )}
                     {!a.is_primary && (
                       <button className="btn btn-sm btn-danger" onClick={() => deleteSubAccount(a.id, a.email)}>移除小号</button>
@@ -325,7 +315,7 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
                 value={storage.storage_account_id ?? ''}
                 onChange={(e) => setStorage({ ...storage, storage_account_id: e.target.value ? Number(e.target.value) : null })}
               >
-                <option value="">暂未指定（仅本地临时保存）</option>
+                <option value="">不同步（未设置存储账号）</option>
                 {driveBoundAccounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.alias} ({a.email})
@@ -344,29 +334,32 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
             </div>
 
             <div>
-              <label style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>成品输出子目录</label>
+              <label style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>成品输出子目录（固定）</label>
               <input
-                value={storage.outputs_subpath || ''}
-                onChange={(e) => setStorage({ ...storage, outputs_subpath: e.target.value })}
-                placeholder="outputs"
+                value={storage.outputs_subpath || 'outputs'}
+                readOnly
+                disabled
+                style={{ opacity: 0.65, cursor: 'not-allowed' }}
               />
             </div>
 
             <div>
-              <label style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>自定义工作流子目录</label>
+              <label style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>自定义工作流子目录（固定）</label>
               <input
-                value={storage.workflows_subpath || ''}
-                onChange={(e) => setStorage({ ...storage, workflows_subpath: e.target.value })}
-                placeholder="workflows"
+                value={storage.workflows_subpath || 'workflows'}
+                readOnly
+                disabled
+                style={{ opacity: 0.65, cursor: 'not-allowed' }}
               />
             </div>
 
             <div>
-              <label style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>转写文本子目录</label>
+              <label style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>转写文本子目录（固定）</label>
               <input
-                value={storage.transcripts_subpath || ''}
-                onChange={(e) => setStorage({ ...storage, transcripts_subpath: e.target.value })}
-                placeholder="transcripts"
+                value={storage.transcripts_subpath || 'transcripts'}
+                readOnly
+                disabled
+                style={{ opacity: 0.65, cursor: 'not-allowed' }}
               />
             </div>
           </div>
