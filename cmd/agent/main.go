@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 const workflowLocalRoot = "/content/ComfyUI/user/default/workflows"
@@ -101,8 +103,10 @@ type CommandPayload struct {
 	Width         int     `json:"width,omitempty"`
 	Height        int     `json:"height,omitempty"`
 	Steps         int     `json:"steps,omitempty"`
-	CFG           float64 `json:"cfg,omitempty"`
-	Seed          int64   `json:"seed,omitempty"`
+	CFG           float64  `json:"cfg,omitempty"`
+	Seed          int64    `json:"seed,omitempty"`
+	WorkflowFiles []string `json:"workflow_files,omitempty"`
+	Overwrite     bool     `json:"overwrite,omitempty"`
 }
 
 type AgentEvent struct {
@@ -250,6 +254,24 @@ func handleCommand(cmdID, b64 string) {
 		} else {
 			postEvent(cmdID, AgentEvent{Type: "done", OK: true, Data: map[string]any{"uploaded": n}})
 		}
+	case "push_model":
+		runPushModelToDrive(ctx, cmdID, p)
+	case "list_workflows":
+		runListWorkflows(cmdID)
+	case "pull_workflows":
+		pulled, skipped, err := pullWorkflowsSelected(p.WorkflowFiles, p.Overwrite)
+		if err != nil {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: err.Error()})
+		} else {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: true, Data: map[string]any{"pulled": pulled, "skipped": skipped}})
+		}
+	case "archive_workflows":
+		archived, err := archiveWorkflowsToDrive(p.WorkflowFiles)
+		if err != nil {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: err.Error(), Data: map[string]any{"archived": archived}})
+		} else {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: true, Data: map[string]any{"archived": archived}})
+		}
 	case "sync_model":
 		if strings.Contains(p.Category, "..") || strings.Contains(p.Category, "/") ||
 			strings.Contains(p.Filename, "..") || strings.Contains(p.Filename, "/") || p.Filename == "" {
@@ -319,25 +341,34 @@ func main() {
 	go workflowWatcherLoop()
 
 	for {
-		ctrlURL := fmt.Sprintf("%s/api/tunnel/control?%s", publicURL, authQuery())
-		resp, err := httpClient.Get(ctrlURL)
+		ctrlURL := fmt.Sprintf("%s/api/tunnel/control?%s", toWSURL(publicURL), authQuery())
+		dialer := websocket.Dialer{
+			HandshakeTimeout: 15 * time.Second,
+		}
+		ws, _, err := dialer.Dial(ctrlURL, nil)
 		if err != nil {
-			log.Printf("[colab-agent] control connect error: %v", err)
+			log.Printf("[colab-agent] ws control connect error: %v", err)
 			time.Sleep(2 * time.Second)
 			continue
 		}
-		if resp.StatusCode != 200 {
-			log.Printf("[colab-agent] control HTTP %d", resp.StatusCode)
-			_ = resp.Body.Close()
-			time.Sleep(3 * time.Second)
-			continue
-		}
 
-		log.Printf("[colab-agent] connected to control stream")
-		sc := bufio.NewScanner(resp.Body)
-		sc.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
+		log.Printf("[colab-agent] connected to ws control channel")
+		_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+		ws.SetPingHandler(func(appData string) error {
+			_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+			return ws.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(5*time.Second))
+		})
+
+		for {
+			msgType, data, err := ws.ReadMessage()
+			if err != nil {
+				break
+			}
+			_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+			if msgType != websocket.TextMessage {
+				continue
+			}
+			line := strings.TrimSpace(string(data))
 			if line == "" || line == "PING" {
 				continue
 			}
@@ -358,8 +389,8 @@ func main() {
 				activeMu.Unlock()
 			}
 		}
-		_ = resp.Body.Close()
-		log.Printf("[colab-agent] control stream disconnected, retrying in 2s...")
+		_ = ws.Close()
+		log.Printf("[colab-agent] ws control disconnected, retrying in 2s...")
 		time.Sleep(2 * time.Second)
 	}
 }

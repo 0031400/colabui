@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -20,7 +19,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
+
+var wsUpgrader = websocket.Upgrader{
+	ReadBufferSize:  64 * 1024,
+	WriteBufferSize: 64 * 1024,
+	CheckOrigin:     func(r *http.Request) bool { return true },
+}
 
 type AgentTelemetry struct {
 	ComfyRunning   bool    `json:"comfy_running"`
@@ -429,7 +436,7 @@ func (tm *TunnelManager) RunAgentRPC(ctx context.Context, key string, payload an
 	}
 }
 
-// HandleControl keeps a persistent control stream for colab-agent.
+// HandleControl keeps a persistent standard WebSocket control channel for colab-agent.
 func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 	acc := r.URL.Query().Get("account")
 	sid := r.URL.Query().Get("sid")
@@ -439,13 +446,16 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+
+	ws, err := wsUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		log.Printf("[agent] ws control upgrade failed for %s: %v", key, err)
 		return
 	}
+	defer ws.Close()
 
 	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
 	ctrl := &activeControl{
 		sendCh: make(chan string, 128),
 		cancel: cancel,
@@ -462,7 +472,7 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 	}
 	tm.mu.Unlock()
 
-	log.Printf("[agent] connected: %s", key)
+	log.Printf("[agent] ws connected: %s", key)
 	defer func() {
 		tm.mu.Lock()
 		stillDisconnected := false
@@ -474,7 +484,7 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		tm.mu.Unlock()
-		log.Printf("[agent] disconnected: %s", key)
+		log.Printf("[agent] ws disconnected: %s", key)
 		if stillDisconnected {
 			go func(k string) {
 				time.Sleep(15 * time.Second)
@@ -498,12 +508,26 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprint(w, "PING\n")
-	flusher.Flush()
+	// Reader goroutine handles Pong frames and detects peer close immediately.
+	_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+	ws.SetPongHandler(func(string) error {
+		_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+		tm.mu.Lock()
+		if rec, exists := tm.records[key]; exists {
+			rec.LastSeen = time.Now().Format(time.RFC3339)
+		}
+		tm.mu.Unlock()
+		return nil
+	})
+	go func() {
+		defer cancel()
+		for {
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
+			_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+		}
+	}()
 
 	// Push persisted auto-sync setting right after connect
 	autoSync := tm.IsAutoSyncOutputs(key)
@@ -522,25 +546,20 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case line := <-ctrl.sendCh:
-			if _, err := fmt.Fprintf(w, "%s\n", line); err != nil {
+			_ = ws.SetWriteDeadline(time.Now().Add(15 * time.Second))
+			if err := ws.WriteMessage(websocket.TextMessage, []byte(line)); err != nil {
 				return
 			}
-			flusher.Flush()
 		case <-ticker.C:
-			tm.mu.Lock()
-			if rec, exists := tm.records[key]; exists {
-				rec.LastSeen = time.Now().Format(time.RFC3339)
-			}
-			tm.mu.Unlock()
-			if _, err := fmt.Fprint(w, "PING\n"); err != nil {
+			_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := ws.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }
 
-// HandleData upgrades a reverse-dial connection from colab-agent into a raw TCP bridge.
+// HandleData upgrades a reverse-dial standard WebSocket from colab-agent into a net.Conn bridge.
 func (tm *TunnelManager) HandleData(w http.ResponseWriter, r *http.Request) {
 	acc := r.URL.Query().Get("account")
 	sid := r.URL.Query().Get("sid")
@@ -562,38 +581,17 @@ func (tm *TunnelManager) HandleData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hj, ok := w.(http.Hijacker)
-	if !ok {
-		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
-		return
-	}
-	conn, buf, err := hj.Hijack()
+	ws, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	_, err = conn.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: colabui-tunnel\r\nConnection: Upgrade\r\n\r\n"))
-	if err != nil {
-		_ = conn.Close()
-		return
-	}
-	if buf.Reader.Buffered() > 0 {
-		conn = &bufferedConn{Conn: conn, r: io.MultiReader(buf.Reader, conn)}
-	}
+	conn := newWSNetConn(ws)
 
 	select {
 	case ch <- conn:
 	default:
 		_ = conn.Close()
 	}
-}
-
-type bufferedConn struct {
-	net.Conn
-	r io.Reader
-}
-
-func (b *bufferedConn) Read(p []byte) (int, error) {
-	return b.r.Read(p)
 }
 
 func (tm *TunnelManager) Dial(ctx context.Context, key string) (net.Conn, error) {

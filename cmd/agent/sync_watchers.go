@@ -189,37 +189,58 @@ type workflowTargetResp struct {
 }
 
 func pullWorkflowsFromDrive() (int, error) {
+	pulled, _, err := pullWorkflowsSelected(nil, false)
+	return pulled, err
+}
+
+func pullWorkflowsSelected(selected []string, overwrite bool) (int, int, error) {
 	workflowSyncMu.Lock()
 	defer workflowSyncMu.Unlock()
 
 	if _, err := os.Stat("/content/ComfyUI"); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	_ = os.MkdirAll(workflowLocalRoot, 0755)
 
 	u := fmt.Sprintf("%s/api/agent/workflows/list?%s", publicURL, authQuery())
 	resp, err := apiClient.Get(u)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return 0, fmt.Errorf("workflows list HTTP %d", resp.StatusCode)
+		return 0, 0, fmt.Errorf("workflows list HTTP %d", resp.StatusCode)
 	}
 	var wl workflowListResp
 	if err := json.NewDecoder(resp.Body).Decode(&wl); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
+
+	filterSet := make(map[string]bool)
+	for _, s := range selected {
+		c := filepath.Clean(strings.ReplaceAll(strings.TrimSpace(s), "\\", "/"))
+		if c != "" && c != "." {
+			filterSet[c] = true
+		}
+	}
+
 	pulled := 0
+	skipped := 0
 	for _, f := range wl.Files {
 		cleanRel := filepath.Clean(strings.ReplaceAll(f.RelPath, "\\", "/"))
 		if cleanRel == "." || strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
 			continue
 		}
-		dst := filepath.Join(workflowLocalRoot, cleanRel)
-		if st, err := os.Stat(dst); err == nil && st.Size() == f.SizeBytes && f.SizeBytes > 0 {
-			uploadedWorkflows[cleanRel] = outputFileSig{size: st.Size(), modUnix: st.ModTime().UnixNano()}
+		if len(filterSet) > 0 && !filterSet[cleanRel] {
 			continue
+		}
+		dst := filepath.Join(workflowLocalRoot, cleanRel)
+		if !overwrite {
+			if st, err := os.Stat(dst); err == nil && st.Size() == f.SizeBytes && f.SizeBytes > 0 {
+				uploadedWorkflows[cleanRel] = outputFileSig{size: st.Size(), modUnix: st.ModTime().UnixNano()}
+				skipped++
+				continue
+			}
 		}
 		if err := downloadDriveFile(context.Background(), wl.AccessToken, f.ID, dst, f.SizeBytes, nil); err != nil {
 			log.Printf("[workflow-sync] pull %s failed: %v", cleanRel, err)
@@ -232,9 +253,89 @@ func pullWorkflowsFromDrive() (int, error) {
 	}
 	workflowsPulled.Store(true)
 	if pulled > 0 {
-		log.Printf("[workflow-sync] pulled %d workflows from Drive", pulled)
+		log.Printf("[workflow-sync] pulled %d workflows from Drive (skipped=%d)", pulled, skipped)
 	}
-	return pulled, nil
+	return pulled, skipped, nil
+}
+
+func runListWorkflows(cmdID string) {
+	files := make([]map[string]any, 0)
+	if _, err := os.Stat(workflowLocalRoot); err == nil {
+		_ = filepath.WalkDir(workflowLocalRoot, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			name := d.Name()
+			if strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.ToLower(name), ".json") {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			rel, err := filepath.Rel(workflowLocalRoot, p)
+			if err != nil {
+				return nil
+			}
+			files = append(files, map[string]any{
+				"rel_path":      filepath.ToSlash(rel),
+				"size_bytes":    info.Size(),
+				"modified_time": info.ModTime().UTC().Format(time.RFC3339),
+			})
+			return nil
+		})
+	}
+	postEvent(cmdID, AgentEvent{Type: "done", OK: true, Data: map[string]any{"files": files}})
+}
+
+func archiveWorkflowsToDrive(selected []string) (int, error) {
+	workflowSyncMu.Lock()
+	defer workflowSyncMu.Unlock()
+
+	if _, err := os.Stat(workflowLocalRoot); err != nil {
+		return 0, nil
+	}
+	filterSet := make(map[string]bool)
+	for _, s := range selected {
+		c := filepath.Clean(strings.ReplaceAll(strings.TrimSpace(s), "\\", "/"))
+		if c != "" && c != "." {
+			filterSet[c] = true
+		}
+	}
+
+	archived := 0
+	var firstErr error
+	_ = filepath.WalkDir(workflowLocalRoot, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.ToLower(name), ".json") {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.Size() <= 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(workflowLocalRoot, p)
+		if err != nil {
+			return nil
+		}
+		cleanRel := filepath.ToSlash(filepath.Clean(rel))
+		if len(filterSet) > 0 && !filterSet[cleanRel] {
+			return nil
+		}
+		if err := pushWorkflowToDrive(p, cleanRel); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			return nil
+		}
+		uploadedWorkflows[cleanRel] = outputFileSig{size: info.Size(), modUnix: info.ModTime().UnixNano()}
+		archived++
+		return nil
+	})
+	return archived, firstErr
 }
 
 func pushWorkflowToDrive(localPath, relPath string) error {

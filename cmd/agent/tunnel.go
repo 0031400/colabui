@@ -1,16 +1,15 @@
 package main
 
 import (
-	"bufio"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func handleDial(cid string) {
@@ -20,60 +19,25 @@ func handleDial(cid string) {
 		return
 	}
 
-	u, err := url.Parse(publicURL)
+	wsURL := fmt.Sprintf("%s/api/tunnel/data?%s&cid=%s", toWSURL(publicURL), authQuery(), url.QueryEscape(cid))
+	dialer := websocket.Dialer{
+		HandshakeTimeout: 10 * time.Second,
+		ReadBufferSize:   64 * 1024,
+		WriteBufferSize:  64 * 1024,
+	}
+	ws, _, err := dialer.Dial(wsURL, nil)
 	if err != nil {
 		_ = localConn.Close()
+		log.Printf("[dial %s] remote ws connect error: %v", cid, err)
 		return
 	}
-	host := u.Hostname()
-	port := u.Port()
-	if port == "" {
-		if u.Scheme == "https" {
-			port = "443"
-		} else {
-			port = "80"
-		}
-	}
-
-	var remoteConn net.Conn
-	if u.Scheme == "https" {
-		remoteConn, err = tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", net.JoinHostPort(host, port), &tls.Config{ServerName: host})
-	} else {
-		remoteConn, err = net.DialTimeout("tcp", net.JoinHostPort(host, port), 10*time.Second)
-	}
-	if err != nil {
-		_ = localConn.Close()
-		log.Printf("[dial %s] remote connect error: %v", cid, err)
-		return
-	}
-
-	reqPath := fmt.Sprintf("/api/tunnel/data?%s&cid=%s", authQuery(), url.QueryEscape(cid))
-	hdr := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: colabui-tunnel\r\nContent-Length: 0\r\n\r\n", reqPath, u.Host)
-	if _, err := remoteConn.Write([]byte(hdr)); err != nil {
-		_ = localConn.Close()
-		_ = remoteConn.Close()
-		return
-	}
-
-	br := bufio.NewReader(remoteConn)
-	statusLine, err := br.ReadString('\n')
-	if err != nil || !strings.Contains(statusLine, "101") {
-		_ = localConn.Close()
-		_ = remoteConn.Close()
-		return
-	}
-	for {
-		line, err := br.ReadString('\n')
-		if err != nil || line == "\r\n" || line == "\n" {
-			break
-		}
-	}
+	remoteConn := newWSNetConn(ws)
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(localConn, br)
+		_, _ = io.Copy(localConn, remoteConn)
 		_ = localConn.Close()
 	}()
 	go func() {

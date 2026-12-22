@@ -226,8 +226,25 @@ func downloadDriveFile(ctx context.Context, accessToken, fileID, destPath string
 	return nil
 }
 
+type progressReader struct {
+	r    io.Reader
+	done *atomic.Int64
+}
+
+func (pr *progressReader) Read(p []byte) (int, error) {
+	n, err := pr.r.Read(p)
+	if n > 0 {
+		pr.done.Add(int64(n))
+	}
+	return n, err
+}
+
 // uploadResumableToDrive streams localPath into Drive folderID (or updates existingFileID in-place).
 func uploadResumableToDrive(ctx context.Context, accessToken, folderID, existingFileID, driveName, localPath string) (int, error) {
+	return uploadResumableToDriveWithProgress(ctx, accessToken, folderID, existingFileID, driveName, localPath, nil)
+}
+
+func uploadResumableToDriveWithProgress(ctx context.Context, accessToken, folderID, existingFileID, driveName, localPath string, onProgress func(done, total int64, mbps, pct float64)) (int, error) {
 	st, err := os.Stat(localPath)
 	if err != nil {
 		return 0, err
@@ -280,14 +297,51 @@ func uploadResumableToDrive(ctx context.Context, accessToken, folderID, existing
 	}
 	defer fh.Close()
 
-	putReq, err := http.NewRequestWithContext(ctx, "PUT", loc, fh)
+	var uploaded atomic.Int64
+	t0 := time.Now()
+	stopProg := make(chan struct{})
+	if onProgress != nil {
+		go func() {
+			ticker := time.NewTicker(800 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopProg:
+					return
+				case <-ticker.C:
+					done := uploaded.Load()
+					dt := time.Since(t0).Seconds()
+					mbps := 0.0
+					if dt > 0.05 {
+						mbps = (float64(done) / (1024 * 1024)) / dt
+					}
+					pct := 0.0
+					if size > 0 {
+						pct = float64(done) * 100.0 / float64(size)
+						if pct > 99.9 {
+							pct = 99.9
+						}
+					}
+					onProgress(done, size, mbps, pct)
+				}
+			}
+		}()
+	}
+
+	var bodyReader io.Reader = fh
+	if onProgress != nil {
+		bodyReader = &progressReader{r: fh, done: &uploaded}
+	}
+	putReq, err := http.NewRequestWithContext(ctx, "PUT", loc, bodyReader)
 	if err != nil {
+		close(stopProg)
 		return 0, err
 	}
 	putReq.ContentLength = size
 	putReq.Header.Set("Content-Type", mimeType)
 
 	putResp, err := httpClient.Do(putReq)
+	close(stopProg)
 	if err != nil {
 		return 0, err
 	}
@@ -296,7 +350,74 @@ func uploadResumableToDrive(ctx context.Context, accessToken, folderID, existing
 	if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
 		return putResp.StatusCode, fmt.Errorf("drive upload PUT HTTP %d: %s", putResp.StatusCode, strings.TrimSpace(string(putBody)))
 	}
+	if onProgress != nil {
+		dt := time.Since(t0).Seconds()
+		mbps := 0.0
+		if dt > 0.05 {
+			mbps = (float64(size) / (1024 * 1024)) / dt
+		}
+		onProgress(size, size, mbps, 100.0)
+	}
 	return putResp.StatusCode, nil
+}
+
+func runPushModelToDrive(ctx context.Context, cmdID string, p CommandPayload) {
+	if strings.Contains(p.Category, "..") || strings.Contains(p.Category, "/") ||
+		strings.Contains(p.Filename, "..") || strings.Contains(p.Filename, "/") || p.Filename == "" {
+		postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: "非法模型路径"})
+		return
+	}
+	localPath := filepath.Join("/content/ComfyUI/models", p.Category, p.Filename)
+	if _, err := os.Stat(localPath); err != nil {
+		postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: "本地模型文件不存在: " + err.Error()})
+		return
+	}
+
+	body, _ := json.Marshal(map[string]any{"category": p.Category, "filename": p.Filename})
+	u := fmt.Sprintf("%s/api/agent/models/upload-target?%s", publicURL, authQuery())
+	req, err := http.NewRequestWithContext(ctx, "POST", u, bytes.NewReader(body))
+	if err != nil {
+		postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: err.Error()})
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := apiClient.Do(req)
+	if err != nil {
+		postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: "获取 Drive 上传目标失败: " + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: fmt.Sprintf("upload-target HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))})
+		return
+	}
+	var target struct {
+		AccessToken string `json:"access_token"`
+		FolderID    string `json:"folder_id"`
+		FileID      string `json:"file_id"`
+		Name        string `json:"name"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&target); err != nil {
+		postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: err.Error()})
+		return
+	}
+
+	_, err = uploadResumableToDriveWithProgress(ctx, target.AccessToken, target.FolderID, target.FileID, target.Name, localPath, func(done, total int64, mbps, pct float64) {
+		postEvent(cmdID, AgentEvent{
+			Type:       "progress",
+			BytesDone:  done,
+			TotalBytes: total,
+			SpeedMBps:  mbps,
+			Percent:    pct,
+		})
+	})
+	if err != nil {
+		canceled := errors.Is(err, context.Canceled) || ctx.Err() != nil
+		postEvent(cmdID, AgentEvent{Type: "done", OK: false, Canceled: canceled, Error: err.Error()})
+		return
+	}
+	postEvent(cmdID, AgentEvent{Type: "done", OK: true})
 }
 
 // downloadURLToFile streams a remote HTTP URL (with optional Bearer token) to destPath with progress logs.

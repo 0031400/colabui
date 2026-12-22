@@ -159,7 +159,7 @@ func main() {
 
 	// Reverse-dial tunnel & Go agent endpoints (authenticated by per-session secret token)
 	mux.HandleFunc("GET /api/tunnel/control", tunnels.HandleControl)
-	mux.HandleFunc("POST /api/tunnel/data", tunnels.HandleData)
+	mux.HandleFunc("GET /api/tunnel/data", tunnels.HandleData)
 	mux.HandleFunc("GET /api/agent/binary", tunnels.HandleAgentBinary)
 	mux.HandleFunc("POST /api/agent/heartbeat", tunnels.HandleHeartbeat)
 	mux.HandleFunc("POST /api/agent/cmd/{id}/event", tunnels.HandleAgentEvent)
@@ -543,6 +543,86 @@ func main() {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tasks": tasks})
+	}))
+
+	mux.HandleFunc("POST /api/sync/push", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Account string            `json:"account"`
+			SID     string            `json:"sid"`
+			Items   []SyncItemRequest `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		tasks, err := syncQueue.EnqueuePush(req.Account, req.SID, req.Items)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tasks": tasks})
+	}))
+
+	// Workflow management & sync routes
+	mux.HandleFunc("GET /api/drive/workflows", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		res, err := drive.ListWorkflowsForAgent(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"files": res.Files})
+	}))
+
+	mux.HandleFunc("GET /api/sync/session/{acc}/{sid}/workflows", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("acc") + "/" + r.PathValue("sid")
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{"action": "list_workflows"})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, ev.Data)
+	}))
+
+	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/workflows/pull", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("acc") + "/" + r.PathValue("sid")
+		var req struct {
+			Files     []string `json:"files"`
+			Overwrite bool     `json:"overwrite"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action":         "pull_workflows",
+			"workflow_files": req.Files,
+			"overwrite":      req.Overwrite,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": ev.Data})
+	}))
+
+	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/workflows/archive", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("acc") + "/" + r.PathValue("sid")
+		var req struct {
+			Files []string `json:"files"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action":         "archive_workflows",
+			"workflow_files": req.Files,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": ev.Data})
 	}))
 
 	mux.HandleFunc("POST /api/sync/tasks/{id}/cancel", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {

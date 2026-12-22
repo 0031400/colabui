@@ -11,6 +11,7 @@ import (
 
 type SyncTask struct {
 	ID         string  `json:"id"`
+	Direction  string  `json:"direction"` // "pull" (Drive -> Session) | "push" (Session -> Drive)
 	Account    string  `json:"account"`
 	SID        string  `json:"sid"`
 	SessionKey string  `json:"session_key"`
@@ -85,6 +86,7 @@ func (sq *SyncQueueManager) Enqueue(acc, sid string, items []SyncItemRequest) ([
 		}
 		t := &SyncTask{
 			ID:         fmt.Sprintf("sync-%d-%s", time.Now().UnixMilli(), randomHex(3)),
+			Direction:  "pull",
 			Account:    acc,
 			SID:        sid,
 			SessionKey: key,
@@ -110,6 +112,63 @@ func (sq *SyncQueueManager) Enqueue(acc, sid string, items []SyncItemRequest) ([
 
 	if len(created) == 0 {
 		return nil, errors.New("没有有效的同步文件项")
+	}
+
+	if needWorker {
+		go sq.runSessionWorker(key)
+	}
+	return created, nil
+}
+
+func (sq *SyncQueueManager) EnqueuePush(acc, sid string, items []SyncItemRequest) ([]*SyncTask, error) {
+	if !validAccNameRe.MatchString(acc) || !validSIDRe.MatchString(sid) {
+		return nil, errors.New("账号或会话 ID 格式非法")
+	}
+	key := acc + "/" + sid
+	if !sq.tunnels.IsConnected(key) {
+		return nil, fmt.Errorf("会话 %s 的 Go Agent 尚未连接，请稍候或先刷新会话", key)
+	}
+	if len(items) == 0 {
+		return nil, errors.New("请至少选择一个要推送到主盘的模型文件")
+	}
+
+	var created []*SyncTask
+	sq.mu.Lock()
+	for _, it := range items {
+		if it.Category == "" || it.Filename == "" {
+			continue
+		}
+		if strings.Contains(it.Filename, "/") || strings.Contains(it.Filename, "..") ||
+			strings.Contains(it.Category, "/") || strings.Contains(it.Category, "..") {
+			continue
+		}
+		t := &SyncTask{
+			ID:         fmt.Sprintf("push-%d-%s", time.Now().UnixMilli(), randomHex(3)),
+			Direction:  "push",
+			Account:    acc,
+			SID:        sid,
+			SessionKey: key,
+			Category:   it.Category,
+			Filename:   it.Filename,
+			TotalBytes: it.TotalBytes,
+			Status:     "pending",
+			CreatedAt:  time.Now().Format(time.RFC3339),
+		}
+		sq.tasks = append([]*SyncTask{t}, sq.tasks...)
+		cp := *t
+		created = append(created, &cp)
+	}
+	if len(sq.tasks) > 100 {
+		sq.tasks = sq.tasks[:100]
+	}
+	needWorker := !sq.activeWorkers[key]
+	if needWorker {
+		sq.activeWorkers[key] = true
+	}
+	sq.mu.Unlock()
+
+	if len(created) == 0 {
+		return nil, errors.New("没有有效的推送模型项")
 	}
 
 	if needWorker {
@@ -191,12 +250,6 @@ func (sq *SyncQueueManager) executeTask(task *SyncTask) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
-	tokInfo, err := sq.drive.AccessTokenAndComfyZip(ctx)
-	if err != nil {
-		sq.finishTask(task, "failed", "获取 Drive Token 失败: "+err.Error())
-		return
-	}
-
 	doneCh := make(chan AgentEvent, 1)
 	sq.tunnels.RegisterCmdHandler(task.ID, func(ev AgentEvent) {
 		switch ev.Type {
@@ -220,13 +273,27 @@ func (sq *SyncQueueManager) executeTask(task *SyncTask) {
 	})
 	defer sq.tunnels.UnregisterCmdHandler(task.ID)
 
-	payload := map[string]any{
-		"action":       "sync_model",
-		"access_token": tokInfo.AccessToken,
-		"file_id":      task.FileID,
-		"category":     task.Category,
-		"filename":     task.Filename,
-		"total_bytes":  task.TotalBytes,
+	var payload map[string]any
+	if task.Direction == "push" {
+		payload = map[string]any{
+			"action":   "push_model",
+			"category": task.Category,
+			"filename": task.Filename,
+		}
+	} else {
+		tokInfo, err := sq.drive.AccessTokenAndComfyZip(ctx)
+		if err != nil {
+			sq.finishTask(task, "failed", "获取 Drive Token 失败: "+err.Error())
+			return
+		}
+		payload = map[string]any{
+			"action":       "sync_model",
+			"access_token": tokInfo.AccessToken,
+			"file_id":      task.FileID,
+			"category":     task.Category,
+			"filename":     task.Filename,
+			"total_bytes":  task.TotalBytes,
+		}
 	}
 
 	if err := sq.tunnels.SendCommand(task.SessionKey, task.ID, payload); err != nil {
@@ -243,6 +310,9 @@ func (sq *SyncQueueManager) executeTask(task *SyncTask) {
 				task.BytesDone = task.TotalBytes
 			}
 			sq.mu.Unlock()
+			if task.Direction == "push" {
+				sq.drive.InvalidateModels()
+			}
 			sq.finishTask(task, "succeeded", "")
 		} else if ev.Canceled {
 			sq.finishTask(task, "canceled", "已取消")

@@ -595,6 +595,32 @@ export default function App() {
     }
   }
 
+  async function onPushSessionModels(items) {
+    if (!syncSessionKey) {
+      alert('请先在右侧选择一个 Go Agent 在线的会话')
+      return
+    }
+    if (!items || items.length === 0) return
+    const [acc, sid] = syncSessionKey.split('/')
+    try {
+      await api('/api/sync/push', {
+        method: 'POST',
+        body: JSON.stringify({
+          account: acc,
+          sid,
+          items: items.map((m) => ({
+            category: m.category,
+            filename: m.name,
+            total_bytes: m.size_bytes || 0,
+          })),
+        }),
+      })
+      await loadSyncTasks()
+    } catch (err) {
+      alert(err.message)
+    }
+  }
+
   async function onCancelSyncTask(taskId) {
     try {
       await api(`/api/sync/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' })
@@ -815,6 +841,7 @@ export default function App() {
             loadSessionModels={loadSessionModels}
             refreshModelsAndQuota={refreshModelsAndQuota}
             onEnqueueSync={onEnqueueSync}
+            onPushSessionModels={onPushSessionModels}
             onDeleteSessionModel={onDeleteSessionModel}
             syncTasks={syncTasks}
             onCancelSyncTask={onCancelSyncTask}
