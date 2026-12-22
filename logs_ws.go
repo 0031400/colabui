@@ -113,7 +113,11 @@ func handleBrowserLogsWS(tunnels *TunnelManager, w http.ResponseWriter, r *http.
 				if !ok {
 					return
 				}
-				if source != "all" && source != "server" && strings.ToLower(ev.Source) != source {
+				es := strings.ToLower(ev.Source)
+				if source == "server" && (es == "comfyui" || es == "whisper") {
+					continue
+				}
+				if source != "all" && source != "server" && es != source {
 					continue
 				}
 				if err := sendJSON(map[string]any{"type": "entry", "entry": ev}); err != nil {

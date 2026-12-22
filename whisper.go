@@ -301,7 +301,7 @@ func (wm *WhisperManager) appendLog(id, line string) {
 	}
 	wm.mu.Unlock()
 	if sessKey != "" {
-		sessionLogs.Append(sessKey, "server", "[Whisper] "+line)
+		sessionLogs.Append(sessKey, "whisper", line)
 	}
 }
 
@@ -859,13 +859,13 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 		}
 		if err := wm.CreateTask(task); err != nil {
 			if task.Account != "" && task.SID != "" {
-				sessionLogs.Append(task.Account+"/"+task.SID, "server", "[Whisper][ERROR] "+err.Error())
+				sessionLogs.Append(task.Account+"/"+task.SID, "whisper", "[ERROR] "+err.Error())
 			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 		if task.Account != "" && task.SID != "" {
-			sessionLogs.Append(task.Account+"/"+task.SID, "server", "[Whisper] 已下发任务: "+task.Title)
+			sessionLogs.Append(task.Account+"/"+task.SID, "whisper", "已下发任务: "+task.Title)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": task})
 	}))
@@ -913,6 +913,19 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 		if modelName != "" {
 			parts = append(parts, "准备模型 "+modelName)
 		}
+		wm.mu.RLock()
+		for _, existing := range wm.tasks {
+			if existing.SourceType == "setup" && existing.Account == acc && existing.SID == sid &&
+				existing.InstallDeps == req.InstallDeps && existing.Model == modelName &&
+				(existing.Status == "running" || existing.Status == "queued") {
+				cp := *existing
+				wm.mu.RUnlock()
+				sessionLogs.Append(acc+"/"+sid, "whisper", "Whisper 环境安装任务正在进行中，跳过重复下发")
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": &cp, "dedup": true})
+				return
+			}
+		}
+		wm.mu.RUnlock()
 		id := fmt.Sprintf("ws-%d-%s", time.Now().Unix(), randomHex(3))
 		task := &WhisperTask{
 			ID:          id,

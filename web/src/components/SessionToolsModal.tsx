@@ -377,6 +377,7 @@ export default function SessionToolsModal({ session, onClose }) {
                 {[
                   { k: 'all', label: '全部' },
                   { k: 'comfyui', label: 'ComfyUI' },
+                  { k: 'whisper', label: 'Whisper' },
                   { k: 'agent', label: 'Agent' },
                   { k: 'server', label: '服务端' },
                 ].map((s) => (
@@ -427,9 +428,13 @@ export default function SessionToolsModal({ session, onClose }) {
                 wordBreak: 'break-all',
               }}
             >
-              {(logSource === 'all' || logSource === 'server') && (
+              {(logSource === 'all' || logSource === 'server' || logSource === 'whisper' || logSource === 'comfyui') && (
                 serverLogs.length === 0 ? (
-                  <div style={{ color: '#94a3b8' }}>暂无服务端会话日志</div>
+                  logSource === 'comfyui' ? null : (
+                    <div style={{ color: '#94a3b8' }}>
+                      {logSource === 'whisper' ? '暂无 Whisper 日志' : '暂无服务端会话日志'}
+                    </div>
+                  )
                 ) : (
                   serverLogs.map((e, i) => (
                     <div key={`s-${i}`}>
@@ -441,9 +446,18 @@ export default function SessionToolsModal({ session, onClose }) {
                 )
               )}
               {(logSource === 'comfyui' || logSource === 'agent') && (
-                remoteLines.length > 0
-                  ? remoteLines.map((ln, i) => colorizeLogLine(ln, `r-${i}`))
-                  : <div style={{ color: '#94a3b8' }}>日志文件为空或暂不存在</div>
+                remoteLines.length > 0 ? (
+                  <>
+                    {logSource === 'comfyui' && serverLogs.length > 0 && (
+                      <div style={{ color: '#fbbf24', marginTop: 12, marginBottom: 4 }}>--- ComfyUI 运行日志 (/tmp/comfyui.log) ---</div>
+                    )}
+                    {remoteLines.map((ln, i) => colorizeLogLine(ln, `r-${i}`))}
+                  </>
+                ) : (
+                  logSource === 'comfyui' && serverLogs.length > 0
+                    ? null
+                    : <div style={{ color: '#94a3b8' }}>日志文件为空或暂不存在</div>
+                )
               )}
               {logSource === 'all' && remoteLines.length > 0 && (
                 <>

@@ -198,7 +198,7 @@ func (jm *JobManager) appendLog(j *Job, line string) {
 	jm.mu.Unlock()
 	if strings.HasPrefix(hw, "session:") && acc != "" {
 		sid := strings.TrimPrefix(hw, "session:")
-		sessionLogs.Append(acc+"/"+sid, "server", "[ComfyUI] "+line)
+		sessionLogs.Append(acc+"/"+sid, "comfyui", line)
 	}
 }
 
@@ -263,9 +263,9 @@ func (jm *JobManager) finish(j *Job, status, errMsg string) {
 	if strings.HasPrefix(cp.Hardware, "session:") && cp.Account != "" {
 		sid := strings.TrimPrefix(cp.Hardware, "session:")
 		if cp.Status == "failed" && cp.Error != "" {
-			sessionLogs.Append(cp.Account+"/"+sid, "server", "[ComfyUI][ERROR] "+cp.Error)
+			sessionLogs.Append(cp.Account+"/"+sid, "comfyui", "[ERROR] "+cp.Error)
 		} else if cp.Status == "succeeded" || cp.Status == "done" {
-			sessionLogs.Append(cp.Account+"/"+sid, "server", "[ComfyUI] 任务完成: "+cp.Summary)
+			sessionLogs.Append(cp.Account+"/"+sid, "comfyui", "任务完成: "+cp.Summary)
 		}
 	}
 	jm.persistJobAsync(&cp)
@@ -759,6 +759,15 @@ func (jm *JobManager) StartSessionComfyUI(acc, sid, checkpoint, fallbackPublicUR
 		return nil, fmt.Errorf("会话 ID 格式非法")
 	}
 
+	jm.mu.Lock()
+	for _, existing := range jm.jobs {
+		if existing.Type == "comfy_start" && existing.Account == acc && existing.Hardware == "session:"+sid && existing.Status == "running" {
+			cp := *existing
+			jm.mu.Unlock()
+			sessionLogs.Append(acc+"/"+sid, "comfyui", "ComfyUI 安装/启动任务已在运行中，跳过重复下发")
+			return &cp, nil
+		}
+	}
 	j := &Job{
 		ID:        fmt.Sprintf("comfy-%d", time.Now().UnixMilli()),
 		Type:      "comfy_start",
@@ -768,7 +777,6 @@ func (jm *JobManager) StartSessionComfyUI(acc, sid, checkpoint, fallbackPublicUR
 		Summary:   fmt.Sprintf("开启 ComfyUI (%s / 会话 %s · Drive Zip)", acc, sid),
 		CreatedAt: time.Now().Format(time.RFC3339),
 	}
-	jm.mu.Lock()
 	jm.jobs = append([]*Job{j}, jm.jobs...)
 	jm.saveLocked()
 	jm.mu.Unlock()

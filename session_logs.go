@@ -104,8 +104,15 @@ func (s *SessionLogStore) List(key, source string, limit int) []SessionLogEntry 
 	s.mu.RLock()
 	buf := s.entries[key]
 	var out []SessionLogEntry
-	if source == "" || source == "all" || source == "server" {
+	if source == "" || source == "all" {
 		out = append([]SessionLogEntry(nil), buf...)
+	} else if source == "server" {
+		for _, e := range buf {
+			es := strings.ToLower(e.Source)
+			if es != "comfyui" && es != "whisper" {
+				out = append(out, e)
+			}
+		}
 	} else {
 		for _, e := range buf {
 			if strings.ToLower(e.Source) == source {

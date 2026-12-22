@@ -423,7 +423,7 @@ export default function WhisperTab({
                 </div>
               </div>
               <div className="session-meta">
-                <span>请在「账号与会话」中对应会话卡片上点击「安装环境」按钮（同时安装 ComfyUI 与 Whisper 环境，不下载模型）；所有进度与报错会写入该会话「日志 → 服务端」。</span>
+                <span>请在「账号与会话」中对应会话卡片上点击「安装 Whisper」按钮（仅安装环境，不下载模型，已安装自动跳过）；所有进度与报错会写入该会话「日志 → Whisper」。</span>
               </div>
             </div>
 

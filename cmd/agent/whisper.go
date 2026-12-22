@@ -256,6 +256,7 @@ func ensureWhisperDepsFromDrive(ctx context.Context, cmdID string, assets *whisp
 	needYT := needYtDlp && ytErr != nil
 	needCu12 := !hasLibCublas12(ctx)
 	if !needFW && !needYT && !needCu12 {
+		postEvent(cmdID, AgentEvent{Type: "log", Log: "检测到 Whisper 环境已就绪，跳过重复安装"})
 		return nil
 	}
 

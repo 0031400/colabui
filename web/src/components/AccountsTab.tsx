@@ -15,7 +15,7 @@ export default function AccountsTab({
   onSwitchAccount,
   onStopAll,
   onCreateSession,
-  onInstallSessionEnv,
+  onInstallWhisperEnv,
   onStartComfyUI,
   onStopComfyUI,
   onStartSessionTunnel,
@@ -227,14 +227,24 @@ export default function AccountsTab({
                               >
                                 {isPending(`sess:outsync:${a.name}/${s.name}`) ? '切换中...' : (s.auto_sync_outputs !== false ? '存档：开' : '存档：关')}
                               </button>
-                              {s.agent_online && onInstallSessionEnv && (
+                              {s.agent_online && (
                                 <button
-                                  className="btn btn-sm btn-primary"
-                                  disabled={isPending(`sess:env:${a.name}/${s.name}`)}
-                                  title="同时安装 ComfyUI 与 Whisper 环境（不下载 Whisper 模型），进度与错误写入该会话「日志」"
-                                  onClick={() => onInstallSessionEnv(a.name, s.name)}
+                                  className="btn btn-sm"
+                                  disabled={isPending(`sess:comfy:${a.name}/${s.name}`)}
+                                  title="安装并启动 ComfyUI（已安装则跳过），进度与错误写入「日志 → ComfyUI」"
+                                  onClick={() => onStartComfyUI(a.name, s.name)}
                                 >
-                                  {isPending(`sess:env:${a.name}/${s.name}`) ? '下发中...' : '安装环境'}
+                                  {isPending(`sess:comfy:${a.name}/${s.name}`) ? '下发中...' : '安装 ComfyUI'}
+                                </button>
+                              )}
+                              {s.agent_online && onInstallWhisperEnv && (
+                                <button
+                                  className="btn btn-sm"
+                                  disabled={isPending(`sess:whisper:${a.name}/${s.name}`)}
+                                  title="仅安装 Whisper 环境（不下载模型，已安装则跳过），进度与错误写入「日志 → Whisper」"
+                                  onClick={() => onInstallWhisperEnv(a.name, s.name)}
+                                >
+                                  {isPending(`sess:whisper:${a.name}/${s.name}`) ? '下发中...' : '安装 Whisper'}
                                 </button>
                               )}
                               {s.agent_online && (
