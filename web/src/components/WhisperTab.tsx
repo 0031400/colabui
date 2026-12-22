@@ -51,7 +51,14 @@ interface TranscriptMeta {
   created_at: string
 }
 
-type WhisperSubTab = 'create' | 'tasks' | 'env' | 'models'
+type WhisperSection = 'env' | 'create' | 'tasks' | 'models'
+
+const SECTION_TITLE: Record<WhisperSection, string> = {
+  env: '环境配置',
+  create: '新建任务',
+  tasks: '任务列表',
+  models: '模型导入',
+}
 
 const PRESET_MODELS = [
   { name: 'large-v3-turbo', desc: '首选通用模型，速度极快、中英术语准确，T4 仅占 ~2.5 GB 显存' },
@@ -70,7 +77,15 @@ function fmtDur(sec?: number): string {
   return `${m}:${String(r).padStart(2, '0')}`
 }
 
-export default function WhisperTab({ accounts }: { accounts: any[] }) {
+export default function WhisperTab({
+  accounts,
+  section,
+  onSwitchSection,
+}: {
+  accounts: any[]
+  section: WhisperSection
+  onSwitchSection?: (sec: WhisperSection) => void
+}) {
   const onlineSessions = useMemo<OnlineSession[]>(() => {
     const out: OnlineSession[] = []
     for (const a of accounts || []) {
@@ -88,7 +103,6 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
     return out
   }, [accounts])
 
-  const [subTab, setSubTab] = useState<WhisperSubTab>('create')
   const [selectedKey, setSelectedKey] = useState('')
   const [sourceMode, setSourceMode] = useState<'url' | 'upload'>('url')
   const [videoUrl, setVideoUrl] = useState('')
@@ -112,6 +126,7 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
     wheels: { id: string; name: string; size_bytes: number }[]
   }>({ models: [], wheels: [] })
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null)
+  const [errorModal, setErrorModal] = useState<{ title: string; error: string } | null>(null)
   const [preview, setPreview] = useState<{ id: string; title: string; format: 'txt' | 'srt'; content: string } | null>(null)
 
   useEffect(() => {
@@ -151,11 +166,6 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
     return () => clearInterval(timer)
   }, [])
 
-  const runningCount = useMemo(
-    () => tasks.filter((t) => t.status === 'running' || t.status === 'queued').length,
-    [tasks],
-  )
-
   const cachedModelNames = useMemo(
     () => new Set(driveAssets.models.map((m) => m.name.replace(/\.tar\.gz$/, ''))),
     [driveAssets.models],
@@ -176,6 +186,7 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
       })
       setMsg(`已下发任务到 ${selectedKey}，可在「任务列表」查看实时进度`)
       await refresh()
+      onSwitchSection?.('tasks')
     } catch (err: any) {
       setMsg(`操作失败：${err.message}`)
     } finally {
@@ -239,7 +250,7 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
         setMsg('文件已上传，转写任务已派发到 Colab')
       }
       await refresh()
-      setSubTab('tasks')
+      onSwitchSection?.('tasks')
     } catch (err: any) {
       setMsg(`失败：${err.message}`)
     } finally {
@@ -278,11 +289,10 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
     }
   }
 
-  async function handleCopy() {
-    if (!preview) return
+  async function copyText(text: string) {
     try {
-      await navigator.clipboard.writeText(preview.content)
-      setMsg('已复制转写文本到剪贴板')
+      await navigator.clipboard.writeText(text)
+      setMsg('已复制到剪贴板')
     } catch {
       setMsg('复制失败，请手动全选复制')
     }
@@ -304,45 +314,19 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
   }
 
   return (
-    <div>
-      {/* 公共顶栏：4 个子板块 + 目标在线会话 */}
-      <div className="panel" style={{ padding: '14px 18px' }}>
-        <div className="flex-between" style={{ gap: 12 }}>
-          <div className="seg-group">
-            <button
-              type="button"
-              className={`seg-btn ${subTab === 'env' ? 'active' : ''}`}
-              onClick={() => setSubTab('env')}
-            >
-              环境配置
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${subTab === 'create' ? 'active' : ''}`}
-              onClick={() => setSubTab('create')}
-            >
-              新建任务
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${subTab === 'tasks' ? 'active' : ''}`}
-              onClick={() => setSubTab('tasks')}
-            >
-              任务列表{runningCount > 0 ? ` (${runningCount})` : transcripts.length > 0 ? ` · ${transcripts.length}` : ''}
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${subTab === 'models' ? 'active' : ''}`}
-              onClick={() => setSubTab('models')}
-            >
-              模型导入 ({driveAssets.models.length})
-            </button>
+    <div className="whisper-stack">
+      {/* 公共顶栏：当前板块标题 + 目标在线会话 */}
+      <div className="card" style={{ padding: '14px 20px' }}>
+        <div className="flex-between">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <h2 style={{ margin: 0, fontSize: 16 }}>Faster-Whisper · {SECTION_TITLE[section]}</h2>
+            <span className="badge">
+              {onlineSessions.length > 0 ? `${onlineSessions.length} 个在线会话` : '无在线会话'}
+            </span>
           </div>
-
           <div className="toolbar">
             <select
-              className="select"
-              style={{ minWidth: 190 }}
+              className="select-inline"
               value={selectedKey}
               onChange={(e) => setSelectedKey(e.target.value)}
             >
@@ -371,11 +355,11 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
       </div>
 
       {/* 1. 环境配置 */}
-      {subTab === 'env' && (
-        <div className="panel">
+      {section === 'env' && (
+        <div className="card">
           <div className="flex-between" style={{ marginBottom: 14 }}>
             <div>
-              <h3 style={{ margin: 0, fontSize: 16 }}>Whisper 运行环境配置</h3>
+              <h3 style={{ margin: 0 }}>Whisper 运行环境</h3>
               <div className="hint" style={{ marginTop: 4 }}>
                 依赖包（<code>faster-whisper + yt-dlp + nvidia-cublas-cu12</code>）缓存于主 Drive 的{' '}
                 <code>AI_Studio/whisper/wheels/</code>，新建会话后可直接离线恢复。
@@ -427,20 +411,19 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
           </div>
 
           <div className="hint" style={{ marginTop: 12 }}>
-            提示：当前 Colab 镜像默认 CUDA 13，安装流程会自动补装 <code>nvidia-cublas-cu12</code> 并在推理时注入{' '}
-            <code>LD_LIBRARY_PATH</code>，同时使用 <code>ffmpeg</code> 解码音频以兼容 Python 3.13。
+            提示：Colab CUDA 13 镜像会自动补装 <code>nvidia-cublas-cu12</code> 并注入 <code>LD_LIBRARY_PATH</code>，同时使用 <code>ffmpeg</code> 解码音频以兼容 Python 3.13。
           </div>
         </div>
       )}
 
       {/* 2. 新建任务 */}
-      {subTab === 'create' && (
-        <div className="panel">
-          <div className="flex-between" style={{ marginBottom: 14 }}>
+      {section === 'create' && (
+        <div className="card">
+          <div className="flex-between" style={{ marginBottom: 16 }}>
             <div>
-              <h3 style={{ margin: 0, fontSize: 16 }}>新建转写任务</h3>
+              <h3 style={{ margin: 0 }}>新建转写任务</h3>
               <div className="hint" style={{ marginTop: 4 }}>
-                支持粘贴 B 站链接（Colab 端 <code>yt-dlp</code> 直接下载音频）或上传本地音视频文件，转写结果自动保存到服务器。
+                支持粘贴 B 站链接（Colab 端 <code>yt-dlp</code> 直接下载音频）或上传本地音视频，结果自动保存到服务器。
               </div>
             </div>
             <div className="seg-group">
@@ -463,9 +446,9 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
 
           <form onSubmit={handleSubmit}>
             {sourceMode === 'url' ? (
-              <div style={{ marginBottom: 12 }}>
+              <div className="whisper-field" style={{ marginBottom: 14 }}>
+                <label>视频链接</label>
                 <input
-                  className="input"
                   type="url"
                   placeholder="粘贴 B 站视频链接，例如 https://www.bilibili.com/video/BV..."
                   value={videoUrl}
@@ -477,10 +460,10 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
                 </div>
               </div>
             ) : (
-              <div style={{ marginBottom: 12 }}>
+              <div className="whisper-field" style={{ marginBottom: 14 }}>
+                <label>媒体文件</label>
                 <input
                   ref={fileRef}
-                  className="input"
                   type="file"
                   accept="audio/*,video/*,.mp4,.mkv,.webm,.mov,.mp3,.m4a,.wav,.flac"
                   onChange={(e) => setFile(e.target.files?.[0] || null)}
@@ -492,40 +475,51 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
               </div>
             )}
 
-            <div className="toolbar" style={{ marginBottom: 12, gap: 10 }}>
-              <select className="select" value={model} onChange={(e) => setModel(e.target.value)} title="模型">
-                {PRESET_MODELS.map((m) => (
-                  <option key={m.name} value={m.name}>
-                    {m.name}
-                    {cachedModelNames.has(m.name) ? ' (Drive已缓存)' : ''}
-                  </option>
-                ))}
-              </select>
-              <select className="select" value={computeType} onChange={(e) => setComputeType(e.target.value)} title="计算精度">
-                <option value="float16">float16（T4 推荐）</option>
-                <option value="int8_float16">int8_float16（省显存）</option>
-                <option value="int8">int8</option>
-              </select>
-              <select className="select" value={language} onChange={(e) => setLanguage(e.target.value)} title="语言">
-                <option value="zh">中文（zh）</option>
-                <option value="auto">自动检测</option>
-                <option value="en">英文（en）</option>
-                <option value="ja">日文（ja）</option>
-              </select>
-              <label className="hint" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                <input type="checkbox" checked={vadFilter} onChange={(e) => setVadFilter(e.target.checked)} />
-                VAD 过滤静音
-              </label>
+            <div className="whisper-params">
+              <div className="whisper-field">
+                <label>模型</label>
+                <select value={model} onChange={(e) => setModel(e.target.value)}>
+                  {PRESET_MODELS.map((m) => (
+                    <option key={m.name} value={m.name}>
+                      {m.name}
+                      {cachedModelNames.has(m.name) ? ' (Drive已缓存)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="whisper-field">
+                <label>计算精度</label>
+                <select value={computeType} onChange={(e) => setComputeType(e.target.value)}>
+                  <option value="float16">float16（T4 推荐）</option>
+                  <option value="int8_float16">int8_float16（省显存）</option>
+                  <option value="int8">int8</option>
+                </select>
+              </div>
+              <div className="whisper-field">
+                <label>识别语言</label>
+                <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                  <option value="zh">中文（zh）</option>
+                  <option value="auto">自动检测</option>
+                  <option value="en">英文（en）</option>
+                  <option value="ja">日文（ja）</option>
+                </select>
+              </div>
             </div>
 
-            <div className="flex-between" style={{ gap: 10 }}>
+            <div className="whisper-field" style={{ marginBottom: 14 }}>
+              <label>初始提示词（可选）</label>
               <input
-                className="input"
-                style={{ flex: 1 }}
-                placeholder="初始提示词（可选，如课程专有名词、中英术语提示）"
+                placeholder="例如课程专有名词、中英术语提示"
                 value={initialPrompt}
                 onChange={(e) => setInitialPrompt(e.target.value)}
               />
+            </div>
+
+            <div className="flex-between">
+              <label className="whisper-check">
+                <input type="checkbox" checked={vadFilter} onChange={(e) => setVadFilter(e.target.checked)} />
+                <span>VAD 过滤静音片段（减少空白段幻觉）</span>
+              </label>
               <button className="btn btn-primary" type="submit" disabled={submitting || !selectedKey}>
                 {submitting ? '提交中...' : '开始转写'}
               </button>
@@ -535,15 +529,15 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
       )}
 
       {/* 3. 任务列表 + 已保存文本 */}
-      {subTab === 'tasks' && (
+      {section === 'tasks' && (
         <>
-          <div className="panel">
+          <div className="card">
             <div className="flex-between" style={{ marginBottom: 12 }}>
-              <h3 style={{ margin: 0, fontSize: 15 }}>执行任务</h3>
+              <h3 style={{ margin: 0 }}>执行任务</h3>
               <span className="hint">{tasks.length} 条</span>
             </div>
             {tasks.length === 0 ? (
-              <div className="hint">暂无任务，可前往「新建任务」或「环境配置」发起。</div>
+              <div className="hint">暂无任务，可前往左侧「新建任务」或「环境配置」发起。</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {tasks.map((t) => (
@@ -557,6 +551,14 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
                         </span>
                       </div>
                       <div className="toolbar">
+                        {t.error && (
+                          <button
+                            className="btn btn-sm btn-danger"
+                            onClick={() => setErrorModal({ title: t.title, error: t.error || '' })}
+                          >
+                            查看错误
+                          </button>
+                        )}
                         <button
                           className="btn btn-sm btn-ghost"
                           onClick={() => setExpandedLogId(expandedLogId === t.id ? null : t.id)}
@@ -592,11 +594,6 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
                         <div className="progress-fill" style={{ width: `${Math.max(3, Math.min(100, t.pct || 0))}%` }} />
                       </div>
                     )}
-                    {t.error && (
-                      <div style={{ marginTop: 8, color: 'var(--danger, #e5484d)', fontSize: 12.5, whiteSpace: 'pre-wrap' }}>
-                        {t.error}
-                      </div>
-                    )}
                     {expandedLogId === t.id && <pre className="whisper-log">{t.logs || '暂无日志'}</pre>}
                   </div>
                 ))}
@@ -604,9 +601,9 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
             )}
           </div>
 
-          <div className="panel">
+          <div className="card">
             <div className="flex-between" style={{ marginBottom: 12 }}>
-              <h3 style={{ margin: 0, fontSize: 15 }}>已保存文本（服务器本地）</h3>
+              <h3 style={{ margin: 0 }}>已保存文本（服务器本地）</h3>
               <span className="hint">{transcripts.length} 条</span>
             </div>
             {transcripts.length === 0 ? (
@@ -658,14 +655,14 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
       )}
 
       {/* 4. 模型导入 */}
-      {subTab === 'models' && (
+      {section === 'models' && (
         <>
-          <div className="panel">
-            <div className="flex-between" style={{ marginBottom: 12 }}>
+          <div className="card">
+            <div className="flex-between" style={{ marginBottom: 14 }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: 16 }}>模型导入与缓存（主 Drive）</h3>
+                <h3 style={{ margin: 0 }}>模型导入与缓存（主 Drive）</h3>
                 <div className="hint" style={{ marginTop: 4 }}>
-                  点击导入会将模型拉取到当前会话并自动打包缓存至 <code>AI_Studio/whisper/models/</code>；已缓存模型会直接从主 Drive 恢复。
+                  点击导入会将模型拉取到当前会话并自动打包缓存至 <code>AI_Studio/whisper/models/</code>；已缓存模型直接从主 Drive 恢复。
                 </div>
               </div>
               <button className="btn btn-sm" onClick={refreshDriveAssets}>刷新 Drive 缓存</button>
@@ -702,11 +699,10 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
             </div>
           </div>
 
-          <div className="panel">
-            <h3 style={{ margin: '0 0 10px 0', fontSize: 15 }}>导入自定义模型（HuggingFace / CTranslate2）</h3>
+          <div className="card">
+            <h3 style={{ margin: '0 0 10px' }}>导入自定义模型（HuggingFace / CTranslate2）</h3>
             <div className="flex-between" style={{ gap: 10 }}>
               <input
-                className="input"
                 style={{ flex: 1 }}
                 placeholder="输入模型名，例如 distil-large-v3 或 Systran/faster-whisper-large-v3"
                 value={customModel}
@@ -724,6 +720,25 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
         </>
       )}
 
+      {/* 错误详情弹窗 */}
+      {errorModal && (
+        <div className="modal-backdrop" onClick={() => setErrorModal(null)}>
+          <div className="modal" style={{ maxWidth: 760, width: '92vw' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                错误详情 · {errorModal.title}
+              </div>
+              <div className="toolbar">
+                <button className="btn btn-sm" onClick={() => copyText(errorModal.error)}>复制</button>
+                <button className="btn btn-sm btn-ghost" onClick={() => setErrorModal(null)}>关闭</button>
+              </div>
+            </div>
+            <pre className="whisper-preview" style={{ color: 'var(--red-fg, #e5484d)' }}>{errorModal.error}</pre>
+          </div>
+        </div>
+      )}
+
+      {/* 文本预览弹窗 */}
       {preview && (
         <div className="modal-backdrop" onClick={() => setPreview(null)}>
           <div className="modal" style={{ maxWidth: 880, width: '92vw' }} onClick={(e) => e.stopPropagation()}>
@@ -746,7 +761,7 @@ export default function WhisperTab({ accounts }: { accounts: any[] }) {
                     SRT
                   </button>
                 </div>
-                <button className="btn btn-sm" onClick={handleCopy}>复制</button>
+                <button className="btn btn-sm" onClick={() => copyText(preview.content)}>复制</button>
                 <a
                   className="btn btn-sm"
                   href={`/api/whisper/transcripts/${encodeURIComponent(preview.id)}?format=${preview.format}&download=1`}
