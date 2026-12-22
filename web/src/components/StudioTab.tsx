@@ -161,10 +161,11 @@ export default function StudioTab({
       </form>
 
       <div className="card">
-        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
+        <div className="flex-between" style={{ marginBottom: 12 }}>
           <h2 style={{ margin: 0 }}>实时任务与日志</h2>
           <select
-            style={{ width: 220, flex: '0 0 auto', padding: '5px 8px', fontSize: 12 }}
+            className="select-inline"
+            style={{ maxWidth: '100%' }}
             value={activeJob?.id || ''}
             onChange={(e) => setSelectedJobId(e.target.value)}
           >
