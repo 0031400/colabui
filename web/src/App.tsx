@@ -125,8 +125,8 @@ export default function App() {
   const [moveCategory, setMoveCategory] = useState('checkpoints')
   const [modelOpErr, setModelOpErr] = useState('')
 
-  // Studio form
-  const [gen, setGen] = useState({
+  // Studio form (persisted in localStorage)
+  const defaultGen = {
     template: 'z-image-turbo',
     account: 'acc1',
     sid: '',
@@ -140,7 +140,25 @@ export default function App() {
     cfg: 1.0,
     seed: -1,
     auto_stop: false,
+  }
+  const [gen, setGen] = useState(() => {
+    try {
+      const saved = localStorage.getItem('colabui_studio_gen_v1')
+      if (saved) {
+        return { ...defaultGen, ...JSON.parse(saved) }
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+    return defaultGen
   })
+  useEffect(() => {
+    try {
+      localStorage.setItem('colabui_studio_gen_v1', JSON.stringify(gen))
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [gen])
 
   // Offline download form
   const [dl, setDl] = useState({
