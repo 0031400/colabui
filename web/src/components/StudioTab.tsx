@@ -15,8 +15,27 @@ export default function StudioTab({
 }) {
   const [expandedLogId, setExpandedLogId] = useState('')
   const [previewJob, setPreviewJob] = useState(null)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
 
-  const genJobs = useMemo(() => (jobs || []).filter((j) => j.type === 'generate'), [jobs])
+  const genJobs = useMemo(() => {
+    const list = (jobs || []).filter((j) => j.type === 'generate')
+    return [...list].sort((a, b) => {
+      const ta = a.created_at ? Date.parse(a.created_at) : 0
+      const tb = b.created_at ? Date.parse(b.created_at) : 0
+      if (tb !== ta) return tb - ta
+      return String(b.id || '').localeCompare(String(a.id || ''))
+    })
+  }, [jobs])
+  const totalPages = Math.max(1, Math.ceil(genJobs.length / pageSize))
+  const safePage = Math.min(page, totalPages)
+  const pagedGenJobs = useMemo(
+    () => genJobs.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [genJobs, safePage, pageSize],
+  )
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages)
+  }, [page, totalPages])
   const hasFailed = genJobs.some((j) => j.status === 'failed')
   const hasFinished = genJobs.some((j) => j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled')
 
@@ -189,7 +208,7 @@ export default function StudioTab({
           <div style={{ color: 'var(--muted)', fontSize: 13.5 }}>暂无任务</div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
-            {genJobs.map((j) => {
+            {pagedGenJobs.map((j) => {
               const finished = j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled'
               const badgeCls =
                 j.status === 'succeeded'
@@ -265,6 +284,45 @@ export default function StudioTab({
                 </div>
               )
             })}
+            {genJobs.length > 0 && (
+              <div className="flex-between" style={{ marginTop: 4, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
+                <div className="toolbar">
+                  <select
+                    style={{ width: 'auto', height: 32, padding: '0 8px', fontSize: 12.5 }}
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value))
+                      setPage(1)
+                    }}
+                  >
+                    <option value={10}>10 / 页</option>
+                    <option value={20}>20 / 页</option>
+                    <option value={50}>50 / 页</option>
+                  </select>
+                </div>
+                <div className="toolbar">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={safePage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  >
+                    上一页
+                  </button>
+                  <span style={{ fontSize: 12.5, color: 'var(--muted)', fontVariantNumeric: 'tabular-nums' }}>
+                    {safePage} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  >
+                    下一页
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
