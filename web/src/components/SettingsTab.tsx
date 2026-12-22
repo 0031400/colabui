@@ -10,6 +10,7 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
     storage_account_id: null,
     root_folder_id: '',
     root_folder_path: 'ColabUI',
+    models_subpath: 'models',
     outputs_subpath: 'outputs',
     workflows_subpath: 'workflows',
     transcripts_subpath: 'transcripts',
@@ -305,7 +306,7 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
         <div className="card">
           <h3 style={{ marginTop: 0, marginBottom: 4 }}>个人数据存储设置</h3>
           <p style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 0, marginBottom: 14 }}>
-            ComfyUI 模型、依赖库与内置工作流由服务端公共主 Drive 统一提供下载；你的个人成品输出、自定义工作流与转写文本将同步到下面指定的账号与路径。
+            你的个人模型库（models）、成品输出（outputs）、自定义工作流（workflows）与转写文本（transcripts）将同步到下面指定的账号与根目录路径。
           </p>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>

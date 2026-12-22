@@ -150,6 +150,7 @@ func (s *DBStore) migrate(ctx context.Context) error {
 			storage_account_id BIGINT NULL,
 			root_folder_id VARCHAR(128) NOT NULL DEFAULT '',
 			root_folder_path VARCHAR(255) NOT NULL DEFAULT 'ColabUI',
+			models_subpath VARCHAR(128) NOT NULL DEFAULT 'models',
 			outputs_subpath VARCHAR(128) NOT NULL DEFAULT 'outputs',
 			workflows_subpath VARCHAR(128) NOT NULL DEFAULT 'workflows',
 			transcripts_subpath VARCHAR(128) NOT NULL DEFAULT 'transcripts',
@@ -208,6 +209,15 @@ func (s *DBStore) migrate(ctx context.Context) error {
 
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	// Idempotent migration for existing deployments
+	var colCnt int
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_storage_settings' AND COLUMN_NAME = 'models_subpath'`).Scan(&colCnt); err == nil && colCnt == 0 {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE user_storage_settings ADD COLUMN models_subpath VARCHAR(128) NOT NULL DEFAULT 'models' AFTER root_folder_path`); err != nil {
 			return err
 		}
 	}
@@ -418,14 +428,15 @@ func (s *DBStore) DeleteUserCascade(ctx context.Context, uid int64) error {
 }
 
 type UserStorageSettings struct {
-	UserID            int64  `json:"user_id"`
-	StorageAccountID  *int64 `json:"storage_account_id"`
-	RootFolderID      string `json:"root_folder_id"`
-	RootFolderPath    string `json:"root_folder_path"`
-	OutputsSubpath    string `json:"outputs_subpath"`
-	WorkflowsSubpath  string `json:"workflows_subpath"`
+	UserID             int64  `json:"user_id"`
+	StorageAccountID   *int64 `json:"storage_account_id"`
+	RootFolderID       string `json:"root_folder_id"`
+	RootFolderPath     string `json:"root_folder_path"`
+	ModelsSubpath      string `json:"models_subpath"`
+	OutputsSubpath     string `json:"outputs_subpath"`
+	WorkflowsSubpath   string `json:"workflows_subpath"`
 	TranscriptsSubpath string `json:"transcripts_subpath"`
-	AutoSyncOutputs   bool   `json:"auto_sync_outputs"`
+	AutoSyncOutputs    bool   `json:"auto_sync_outputs"`
 }
 
 func (s *DBStore) GetGoogleAccountByID(ctx context.Context, ownerID, accID int64) (*GoogleAccountRecord, error) {
@@ -580,16 +591,17 @@ func (s *DBStore) GetUserStorageSettings(ctx context.Context, uid int64) (*UserS
 	var accID sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `
 		SELECT user_id, storage_account_id, root_folder_id, root_folder_path,
-		       outputs_subpath, workflows_subpath, transcripts_subpath, auto_sync_outputs
+		       models_subpath, outputs_subpath, workflows_subpath, transcripts_subpath, auto_sync_outputs
 		FROM user_storage_settings WHERE user_id=?`, uid).Scan(
 		&st.UserID, &accID, &st.RootFolderID, &st.RootFolderPath,
-		&st.OutputsSubpath, &st.WorkflowsSubpath, &st.TranscriptsSubpath, &st.AutoSyncOutputs,
+		&st.ModelsSubpath, &st.OutputsSubpath, &st.WorkflowsSubpath, &st.TranscriptsSubpath, &st.AutoSyncOutputs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		_, _ = s.db.ExecContext(ctx, `INSERT IGNORE INTO user_storage_settings (user_id) VALUES (?)`, uid)
 		return &UserStorageSettings{
 			UserID:             uid,
 			RootFolderPath:     "ColabUI",
+			ModelsSubpath:      "models",
 			OutputsSubpath:     "outputs",
 			WorkflowsSubpath:   "workflows",
 			TranscriptsSubpath: "transcripts",
@@ -613,17 +625,18 @@ func (s *DBStore) SaveUserStorageSettings(ctx context.Context, st *UserStorageSe
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO user_storage_settings
-			(user_id, storage_account_id, root_folder_id, root_folder_path, outputs_subpath, workflows_subpath, transcripts_subpath, auto_sync_outputs)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			(user_id, storage_account_id, root_folder_id, root_folder_path, models_subpath, outputs_subpath, workflows_subpath, transcripts_subpath, auto_sync_outputs)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE
 			storage_account_id=VALUES(storage_account_id),
 			root_folder_id=VALUES(root_folder_id),
 			root_folder_path=VALUES(root_folder_path),
+			models_subpath=VALUES(models_subpath),
 			outputs_subpath=VALUES(outputs_subpath),
 			workflows_subpath=VALUES(workflows_subpath),
 			transcripts_subpath=VALUES(transcripts_subpath),
 			auto_sync_outputs=VALUES(auto_sync_outputs)`,
 		st.UserID, accID, st.RootFolderID, st.RootFolderPath,
-		st.OutputsSubpath, st.WorkflowsSubpath, st.TranscriptsSubpath, st.AutoSyncOutputs)
+		st.ModelsSubpath, st.OutputsSubpath, st.WorkflowsSubpath, st.TranscriptsSubpath, st.AutoSyncOutputs)
 	return err
 }

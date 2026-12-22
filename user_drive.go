@@ -381,3 +381,342 @@ func (h *UserAccountHandler) UploadUserTranscript(ctx context.Context, uid int64
 	}
 	return nil
 }
+
+var userModelCats = []string{
+	"checkpoints",
+	"diffusion_models",
+	"text_encoders",
+	"clip_vision",
+	"vae",
+	"loras",
+	"controlnet",
+	"upscale_models",
+	"embeddings",
+}
+
+func isValidModelCat(cat string) bool {
+	for _, c := range userModelCats {
+		if c == cat {
+			return true
+		}
+	}
+	return false
+}
+
+type UserModelEntry struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Category     string `json:"category"`
+	SizeBytes    int64  `json:"size_bytes"`
+	ModifiedTime string `json:"modified_time"`
+	WebViewLink  string `json:"web_view_link"`
+}
+
+func (h *UserAccountHandler) ListUserModels(ctx context.Context, uid int64) (map[string][]UserModelEntry, error) {
+	result := make(map[string][]UserModelEntry, len(userModelCats))
+	for _, cat := range userModelCats {
+		result[cat] = []UserModelEntry{}
+	}
+	tok, st, err := h.getUserDriveContext(ctx, uid)
+	if err != nil {
+		return result, nil
+	}
+	modelsRootID, err := h.ensureNestedPath(ctx, tok, st.RootFolderID, sanitizeDriveSubpath(st.ModelsSubpath, "models"))
+	if err != nil {
+		return result, nil
+	}
+	topItems, err := h.listDriveChildren(ctx, tok, modelsRootID)
+	if err != nil {
+		return nil, err
+	}
+	catIDs := make(map[string]string, len(topItems))
+	for _, item := range topItems {
+		if item.MimeType == "application/vnd.google-apps.folder" {
+			catIDs[item.Name] = item.ID
+		}
+	}
+	for _, cat := range userModelCats {
+		cid := catIDs[cat]
+		if cid == "" {
+			continue
+		}
+		files, err := h.listDriveChildren(ctx, tok, cid)
+		if err != nil {
+			continue
+		}
+		entries := make([]UserModelEntry, 0, len(files))
+		for _, f := range files {
+			if f.MimeType == "application/vnd.google-apps.folder" {
+				continue
+			}
+			sz, _ := strconv.ParseInt(f.Size, 10, 64)
+			entries = append(entries, UserModelEntry{
+				ID:           f.ID,
+				Name:         f.Name,
+				Category:     cat,
+				SizeBytes:    sz,
+				ModifiedTime: f.ModifiedTime,
+			})
+		}
+		result[cat] = entries
+	}
+	return result, nil
+}
+
+func (h *UserAccountHandler) UserModelUploadTarget(ctx context.Context, uid int64, category, filename string) (*ModelTargetResp, error) {
+	category = strings.TrimSpace(category)
+	filename = strings.TrimSpace(filename)
+	if !isValidModelCat(category) {
+		return nil, fmt.Errorf("不支持的模型分类: %s", category)
+	}
+	if filename == "" || strings.ContainsAny(filename, `/\`) || strings.Contains(filename, "..") {
+		return nil, errors.New("非法模型文件名")
+	}
+	tok, st, err := h.getUserDriveContext(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	catFolderID, err := h.ensureNestedPath(ctx, tok, st.RootFolderID, sanitizeDriveSubpath(st.ModelsSubpath, "models")+"/"+category)
+	if err != nil {
+		return nil, err
+	}
+	existingID := ""
+	safeName := strings.ReplaceAll(filename, "'", "\\'")
+	q := fmt.Sprintf("'%s' in parents and trashed=false and name='%s' and mimeType!='application/vnd.google-apps.folder'", catFolderID, safeName)
+	u := "https://www.googleapis.com/drive/v3/files?fields=files(id)&q=" + url.QueryEscape(q)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if resp, err := h.httpClient.Do(req); err == nil {
+		var listRes struct {
+			Files []struct {
+				ID string `json:"id"`
+			} `json:"files"`
+		}
+		if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&listRes) == nil && len(listRes.Files) > 0 {
+			existingID = listRes.Files[0].ID
+		}
+		_ = resp.Body.Close()
+	}
+	return &ModelTargetResp{
+		AccessToken: tok,
+		FolderID:    catFolderID,
+		FileID:      existingID,
+		Name:        filename,
+		Category:    category,
+	}, nil
+}
+
+func (h *UserAccountHandler) RenameUserModel(ctx context.Context, uid int64, fileID, newName string) error {
+	if !validDriveIDRe.MatchString(fileID) {
+		return errors.New("非法文件 ID")
+	}
+	newName = strings.TrimSpace(newName)
+	if newName == "" || strings.ContainsAny(newName, `/\`) || strings.Contains(newName, "..") {
+		return errors.New("文件名不能为空且不能包含路径字符")
+	}
+	tok, _, err := h.getUserDriveContext(ctx, uid)
+	if err != nil {
+		return err
+	}
+	body, _ := json.Marshal(map[string]any{"name": newName})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, "https://www.googleapis.com/drive/v3/files/"+url.PathEscape(fileID)+"?fields=id,name", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("重命名失败 (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
+}
+
+func (h *UserAccountHandler) MoveUserModel(ctx context.Context, uid int64, fileID, targetCat string) error {
+	if !validDriveIDRe.MatchString(fileID) {
+		return errors.New("非法文件 ID")
+	}
+	targetCat = strings.TrimSpace(targetCat)
+	if !isValidModelCat(targetCat) {
+		return fmt.Errorf("不支持的模型分类: %s", targetCat)
+	}
+	tok, st, err := h.getUserDriveContext(ctx, uid)
+	if err != nil {
+		return err
+	}
+	targetID, err := h.ensureNestedPath(ctx, tok, st.RootFolderID, sanitizeDriveSubpath(st.ModelsSubpath, "models")+"/"+targetCat)
+	if err != nil {
+		return err
+	}
+	getReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files/"+url.PathEscape(fileID)+"?fields=parents", nil)
+	getReq.Header.Set("Authorization", "Bearer "+tok)
+	getResp, err := h.httpClient.Do(getReq)
+	if err != nil {
+		return err
+	}
+	var meta struct {
+		Parents []string `json:"parents"`
+	}
+	_ = json.NewDecoder(getResp.Body).Decode(&meta)
+	_ = getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK {
+		return fmt.Errorf("读取模型父目录失败 (HTTP %d)", getResp.StatusCode)
+	}
+
+	u := "https://www.googleapis.com/drive/v3/files/" + url.PathEscape(fileID) +
+		"?addParents=" + url.QueryEscape(targetID) +
+		"&removeParents=" + url.QueryEscape(strings.Join(meta.Parents, ",")) +
+		"&fields=id,name,parents"
+	patchReq, _ := http.NewRequestWithContext(ctx, http.MethodPatch, u, bytes.NewReader([]byte("{}")))
+	patchReq.Header.Set("Authorization", "Bearer "+tok)
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchResp, err := h.httpClient.Do(patchReq)
+	if err != nil {
+		return err
+	}
+	defer patchResp.Body.Close()
+	if patchResp.StatusCode < 200 || patchResp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(patchResp.Body, 2048))
+		return fmt.Errorf("移动失败 (HTTP %d): %s", patchResp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
+}
+
+func (h *UserAccountHandler) DeleteUserModel(ctx context.Context, uid int64, fileID string) error {
+	if !validDriveIDRe.MatchString(fileID) {
+		return errors.New("非法文件 ID")
+	}
+	tok, _, err := h.getUserDriveContext(ctx, uid)
+	if err != nil {
+		return err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, "https://www.googleapis.com/drive/v3/files/"+url.PathEscape(fileID), nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("删除失败 (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
+}
+
+type progressCountingReader struct {
+	r      io.Reader
+	total  int64
+	done   int64
+	lastAt time.Time
+	t0     time.Time
+	onLog  func(string)
+}
+
+func (p *progressCountingReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.done += int64(n)
+		if p.onLog != nil && time.Since(p.lastAt) >= 4*time.Second {
+			p.lastAt = time.Now()
+			dt := time.Since(p.t0).Seconds()
+			if dt < 0.1 {
+				dt = 0.1
+			}
+			mbps := (float64(p.done) / (1024 * 1024)) / dt
+			if p.total > 0 {
+				pct := float64(p.done) * 100.0 / float64(p.total)
+				p.onLog(fmt.Sprintf("  传输进度: %.0f%% (%.1f / %.1f MB · %.1f MB/s)", pct, float64(p.done)/(1024*1024), float64(p.total)/(1024*1024), mbps))
+			} else {
+				p.onLog(fmt.Sprintf("  已传输: %.1f MB (%.1f MB/s)", float64(p.done)/(1024*1024), mbps))
+			}
+		}
+	}
+	return n, err
+}
+
+// CopyModelFromMasterDrive streams a model file from built-in Master Drive into the user's personal Drive without touching disk.
+func (h *UserAccountHandler) CopyModelFromMasterDrive(ctx context.Context, uid int64, masterAccessToken, masterFileID, category, filename string, totalBytes int64, onLog func(string)) error {
+	target, err := h.UserModelUploadTarget(ctx, uid, category, filename)
+	if err != nil {
+		return err
+	}
+	streamClient := &http.Client{Timeout: 0}
+
+	// Open source stream from Master Drive
+	srcURL := "https://www.googleapis.com/drive/v3/files/" + url.PathEscape(masterFileID) + "?alt=media"
+	srcReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srcURL, nil)
+	srcReq.Header.Set("Authorization", "Bearer "+masterAccessToken)
+	srcResp, err := streamClient.Do(srcReq)
+	if err != nil {
+		return fmt.Errorf("读取内置 Drive 失败: %w", err)
+	}
+	defer srcResp.Body.Close()
+	if srcResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(srcResp.Body, 1024))
+		return fmt.Errorf("读取内置 Drive 失败 (HTTP %d): %s", srcResp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	if totalBytes <= 0 && srcResp.ContentLength > 0 {
+		totalBytes = srcResp.ContentLength
+	}
+
+	// Initiate resumable upload on user's personal Drive
+	var initURL string
+	var initMethod string
+	var metaBytes []byte
+	if target.FileID != "" {
+		initMethod = http.MethodPatch
+		initURL = "https://www.googleapis.com/upload/drive/v3/files/" + url.PathEscape(target.FileID) + "?uploadType=resumable"
+		metaBytes, _ = json.Marshal(map[string]any{"name": target.Name})
+	} else {
+		initMethod = http.MethodPost
+		initURL = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable"
+		metaBytes, _ = json.Marshal(map[string]any{
+			"name":    target.Name,
+			"parents": []string{target.FolderID},
+		})
+	}
+	initReq, _ := http.NewRequestWithContext(ctx, initMethod, initURL, bytes.NewReader(metaBytes))
+	initReq.Header.Set("Authorization", "Bearer "+target.AccessToken)
+	initReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
+	if totalBytes > 0 {
+		initReq.Header.Set("X-Upload-Content-Length", strconv.FormatInt(totalBytes, 10))
+	}
+	initReq.Header.Set("X-Upload-Content-Type", "application/octet-stream")
+	initResp, err := h.httpClient.Do(initReq)
+	if err != nil {
+		return fmt.Errorf("初始化个人 Drive 上传失败: %w", err)
+	}
+	uploadURL := initResp.Header.Get("Location")
+	initBody, _ := io.ReadAll(io.LimitReader(initResp.Body, 1024))
+	_ = initResp.Body.Close()
+	if initResp.StatusCode < 200 || initResp.StatusCode >= 300 || uploadURL == "" {
+		return fmt.Errorf("初始化个人 Drive 上传失败 (HTTP %d): %s", initResp.StatusCode, strings.TrimSpace(string(initBody)))
+	}
+
+	// Stream bytes directly from Master Drive response to Personal Drive resumable session
+	cr := &progressCountingReader{
+		r:      srcResp.Body,
+		total:  totalBytes,
+		t0:     time.Now(),
+		lastAt: time.Now(),
+		onLog:  onLog,
+	}
+	putReq, _ := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, cr)
+	if totalBytes > 0 {
+		putReq.ContentLength = totalBytes
+	}
+	putReq.Header.Set("Content-Type", "application/octet-stream")
+	putResp, err := streamClient.Do(putReq)
+	if err != nil {
+		return fmt.Errorf("写入个人 Drive 失败: %w", err)
+	}
+	defer putResp.Body.Close()
+	if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(putResp.Body, 1024))
+		return fmt.Errorf("写入个人 Drive 失败 (HTTP %d): %s", putResp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
+}

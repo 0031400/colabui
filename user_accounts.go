@@ -478,6 +478,7 @@ func (h *UserAccountHandler) HandleSaveStorage(w http.ResponseWriter, r *http.Re
 	var req struct {
 		StorageAccountID   *int64 `json:"storage_account_id"`
 		RootFolderPath     string `json:"root_folder_path"`
+		ModelsSubpath      string `json:"models_subpath"`
 		OutputsSubpath     string `json:"outputs_subpath"`
 		WorkflowsSubpath   string `json:"workflows_subpath"`
 		TranscriptsSubpath string `json:"transcripts_subpath"`
@@ -489,6 +490,7 @@ func (h *UserAccountHandler) HandleSaveStorage(w http.ResponseWriter, r *http.Re
 	}
 
 	rootPath := sanitizeDriveSubpath(req.RootFolderPath, "ColabUI")
+	modelsSub := sanitizeDriveSubpath(req.ModelsSubpath, "models")
 	outSub := sanitizeDriveSubpath(req.OutputsSubpath, "outputs")
 	wfSub := sanitizeDriveSubpath(req.WorkflowsSubpath, "workflows")
 	trSub := sanitizeDriveSubpath(req.TranscriptsSubpath, "transcripts")
@@ -520,7 +522,8 @@ func (h *UserAccountHandler) HandleSaveStorage(w http.ResponseWriter, r *http.Re
 			parentID = fid
 		}
 		rootFolderID = parentID
-		// Also pre-create outputs / workflows / transcripts sub-folders
+		// Also pre-create models / outputs / workflows / transcripts sub-folders
+		_, _ = h.ensureDriveFolder(r.Context(), accessTok, rootFolderID, modelsSub)
 		_, _ = h.ensureDriveFolder(r.Context(), accessTok, rootFolderID, outSub)
 		_, _ = h.ensureDriveFolder(r.Context(), accessTok, rootFolderID, wfSub)
 		_, _ = h.ensureDriveFolder(r.Context(), accessTok, rootFolderID, trSub)
@@ -531,6 +534,7 @@ func (h *UserAccountHandler) HandleSaveStorage(w http.ResponseWriter, r *http.Re
 		StorageAccountID:   req.StorageAccountID,
 		RootFolderID:       rootFolderID,
 		RootFolderPath:     rootPath,
+		ModelsSubpath:      modelsSub,
 		OutputsSubpath:     outSub,
 		WorkflowsSubpath:   wfSub,
 		TranscriptsSubpath: trSub,

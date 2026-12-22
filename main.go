@@ -69,6 +69,7 @@ func main() {
 	tunnels := NewTunnelManager(baseDir)
 	jobs := NewJobManager(baseDir, colab, drive, tunnels, auth)
 	jobs.SetDB(dbStore)
+	jobs.SetUserAccounts(userAccounts)
 	syncQueue := NewSyncQueueManager(drive, tunnels)
 	whisper := NewWhisperManager(baseDir, tunnels, auth)
 	whisper.SetMultiUser(dbStore, userAccounts)
@@ -429,7 +430,8 @@ func main() {
 		writeJSON(w, http.StatusOK, res)
 	})
 	mux.HandleFunc("POST /api/agent/models/upload-target", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+		key, ok := tunnels.VerifyAgentRequest(r)
+		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -439,6 +441,15 @@ func main() {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if uid, _, isUser := parseUserScopedAccount(agentKeyAccount(key)); isUser {
+			res, err := userAccounts.UserModelUploadTarget(r.Context(), uid, req.Category, req.Filename)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
 			return
 		}
 		res, err := drive.ModelUploadTarget(r.Context(), req.Category, req.Filename)
@@ -1409,6 +1420,133 @@ func main() {
 			req.Account = auth.Config().ActiveAccount
 		}
 		j, err := jobs.StartDownloadModel(req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, j)
+	}))
+
+	// Personal user Drive model library routes
+	mux.HandleFunc("GET /api/user/models", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := auth.CurrentGoogleUser(r)
+		if !ok {
+			// Local admin falls back to Master Drive view
+			force := r.URL.Query().Get("refresh") == "1"
+			raw, err := drive.Models(r.Context(), force)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write(raw)
+			return
+		}
+		list, err := userAccounts.ListUserModels(r.Context(), u.ID)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, list)
+	}))
+
+	mux.HandleFunc("POST /api/user/models/{id}/rename", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := auth.CurrentGoogleUser(r)
+		if !ok {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "请使用 Google 账号登录操作个人模型库"})
+			return
+		}
+		id := r.PathValue("id")
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if err := userAccounts.RenameUserModel(r.Context(), u.ID, id, req.Name); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/user/models/{id}/move", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := auth.CurrentGoogleUser(r)
+		if !ok {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "请使用 Google 账号登录操作个人模型库"})
+			return
+		}
+		id := r.PathValue("id")
+		var req struct {
+			Category string `json:"category"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if err := userAccounts.MoveUserModel(r.Context(), u.ID, id, req.Category); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("DELETE /api/user/models/{id}", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := auth.CurrentGoogleUser(r)
+		if !ok {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "请使用 Google 账号登录操作个人模型库"})
+			return
+		}
+		id := r.PathValue("id")
+		if err := userAccounts.DeleteUserModel(r.Context(), u.ID, id); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/user/models/import-master", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := auth.CurrentGoogleUser(r)
+		if !ok {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "请使用 Google 账号登录后导入到个人模型库"})
+			return
+		}
+		var req struct {
+			FileID    string `json:"file_id"`
+			Category  string `json:"category"`
+			Filename  string `json:"filename"`
+			SizeBytes int64  `json:"size_bytes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		j, err := jobs.StartCopyMasterModel(u.ID, req.FileID, req.Category, req.Filename, req.SizeBytes)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, j)
+	}))
+
+	mux.HandleFunc("POST /api/user/models/download", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := auth.CurrentGoogleUser(r)
+		if !ok {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "请使用 Google 账号登录后下载到个人模型库"})
+			return
+		}
+		var req DownloadModelRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if req.Account == "" {
+			if list, err := colab.ListUserAccounts(r.Context(), u.ID, false); err == nil && len(list) > 0 {
+				req.Account = list[0].Name
+			}
+		}
+		j, err := jobs.StartUserDownloadModel(u.ID, req)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return

@@ -56,6 +56,7 @@ type JobManager struct {
 	tunnels       *TunnelManager
 	auth          *AuthManager
 	db            *DBStore
+	userAccounts  *UserAccountHandler
 	mu            sync.RWMutex
 	jobs          []*Job
 	cancels       map[string]context.CancelFunc
@@ -420,6 +421,100 @@ func (jm *JobManager) executeGenerate(j *Job, req GenerateRequest) {
 	}
 }
 
+func (jm *JobManager) SetUserAccounts(ua *UserAccountHandler) {
+	jm.mu.Lock()
+	jm.userAccounts = ua
+	jm.mu.Unlock()
+}
+
+func (jm *JobManager) StartUserDownloadModel(uid int64, req DownloadModelRequest) (*Job, error) {
+	if !UserOwnsAccount(uid, req.Account) {
+		return nil, fmt.Errorf("无权使用该账号")
+	}
+	if err := jm.colab.ValidateAccountName(req.Account); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.URL) == "" || strings.TrimSpace(req.Filename) == "" || strings.TrimSpace(req.Category) == "" {
+		return nil, fmt.Errorf("URL、分类和文件名均不能为空")
+	}
+	if strings.Contains(req.Filename, "/") || strings.Contains(req.Filename, "..") {
+		return nil, fmt.Errorf("文件名非法")
+	}
+
+	j := &Job{
+		ID:        fmt.Sprintf("dl-%d", time.Now().UnixMilli()),
+		UserID:    uid,
+		Type:      "download",
+		Account:   req.Account,
+		Hardware:  "CPU",
+		Status:    "running",
+		Summary:   fmt.Sprintf("远程拉取到我的模型库 %s/%s (%s CPU)", req.Category, req.Filename, req.Account),
+		CreatedAt: time.Now().Format(time.RFC3339),
+	}
+	jm.mu.Lock()
+	jm.jobs = append([]*Job{j}, jm.jobs...)
+	jm.saveLocked()
+	jm.mu.Unlock()
+
+	go jm.executeDownload(j, req)
+	return j, nil
+}
+
+func (jm *JobManager) StartCopyMasterModel(uid int64, masterFileID, category, filename string, sizeBytes int64) (*Job, error) {
+	if jm.userAccounts == nil {
+		return nil, fmt.Errorf("个人网盘服务未初始化")
+	}
+	if !validDriveIDRe.MatchString(masterFileID) {
+		return nil, fmt.Errorf("非法内置模型 ID")
+	}
+	if !isValidModelCat(category) || strings.TrimSpace(filename) == "" || strings.ContainsAny(filename, `/\`) || strings.Contains(filename, "..") {
+		return nil, fmt.Errorf("模型分类或文件名非法")
+	}
+
+	j := &Job{
+		ID:        fmt.Sprintf("imp-%d", time.Now().UnixMilli()),
+		UserID:    uid,
+		Type:      "download",
+		Account:   "master-drive",
+		Hardware:  "CLOUD",
+		Status:    "running",
+		Summary:   fmt.Sprintf("从内置 Drive 导入 %s/%s", category, filename),
+		CreatedAt: time.Now().Format(time.RFC3339),
+	}
+	jm.mu.Lock()
+	jm.jobs = append([]*Job{j}, jm.jobs...)
+	jm.saveLocked()
+	jm.mu.Unlock()
+
+	go jm.executeCopyMasterModel(j, uid, masterFileID, category, filename, sizeBytes)
+	return j, nil
+}
+
+func (jm *JobManager) executeCopyMasterModel(j *Job, uid int64, masterFileID, category, filename string, sizeBytes int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+	jm.registerCancel(j.ID, cancel)
+	defer func() {
+		cancel()
+		jm.clearCancel(j.ID)
+	}()
+
+	jm.appendLog(j, fmt.Sprintf("=== 从内置 Drive 导入 models/%s/%s 到个人模型库 ===", category, filename))
+	tokInfo, err := jm.drive.AccessTokenAndComfyZip(ctx)
+	if err != nil {
+		jm.finish(j, "failed", "获取内置 Drive 凭据失败: "+err.Error())
+		return
+	}
+	t0 := time.Now()
+	if err := jm.userAccounts.CopyModelFromMasterDrive(ctx, uid, tokInfo.AccessToken, masterFileID, category, filename, sizeBytes, func(s string) {
+		jm.appendLog(j, s)
+	}); err != nil {
+		jm.finish(j, "failed", err.Error())
+		return
+	}
+	jm.appendLog(j, fmt.Sprintf("=== 导入完成（耗时 %.1fs）===", time.Since(t0).Seconds()))
+	jm.finish(j, "succeeded", "")
+}
+
 func (jm *JobManager) StartDownloadModel(req DownloadModelRequest) (*Job, error) {
 	if err := jm.colab.ValidateAccountName(req.Account); err != nil {
 		return nil, err
@@ -516,7 +611,9 @@ func (jm *JobManager) executeDownload(j *Job, req DownloadModelRequest) {
 			jm.finish(j, "failed", errMsg)
 			return
 		}
-		jm.drive.InvalidateModels()
+		if j.UserID == 0 {
+			jm.drive.InvalidateModels()
+		}
 		jm.finish(j, "succeeded", "")
 	case <-ctx.Done():
 		_ = jm.tunnels.SendKill(key, j.ID)

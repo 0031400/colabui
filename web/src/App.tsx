@@ -7,6 +7,7 @@ import AccountsTab from './components/AccountsTab'
 import GalleryTab from './components/GalleryTab'
 import WhisperTab from './components/WhisperTab'
 import SettingsTab from './components/SettingsTab'
+import AdminPanel from './components/AdminPanel'
 import Modals from './components/Modals'
 
 export default function App() {
@@ -39,6 +40,7 @@ export default function App() {
   const [accounts, setAccounts] = useState<any[]>([])
   const [quota, setQuota] = useState<any>(null)
   const [models, setModels] = useState<Record<string, any[]>>({})
+  const [userModels, setUserModels] = useState<Record<string, any[]>>({})
   const [outputs, setOutputs] = useState<any[]>([])
   const [jobs, setJobs] = useState<any[]>([])
   const [publicUrl, setPublicUrl] = useState('')
@@ -132,8 +134,9 @@ export default function App() {
   const refreshModelsAndQuota = useCallback(async (force = true) => {
     return runAction('refresh:models', async () => {
       const qs = force ? '?refresh=1' : ''
-      const [mRes, qRes] = await Promise.all([
+      const [mRes, umRes, qRes] = await Promise.all([
         api(`/api/drive/models${qs}`).catch(() => null),
+        api(`/api/user/models${qs}`).catch(() => null),
         api(`/api/drive/quota${qs}`).catch(() => null),
       ])
       if (mRes) {
@@ -143,6 +146,7 @@ export default function App() {
           setGen((g) => (ckpts.some((c) => c.name === g.checkpoint) ? g : { ...g, checkpoint: ckpts[0].name }))
         }
       }
+      if (umRes) setUserModels(umRes)
       if (qRes) setQuota(qRes)
     })
   }, [runAction])
@@ -230,10 +234,11 @@ export default function App() {
 
   const loadAll = useCallback(async (forceAcc = false) => {
     try {
-      const [accRes, qRes, mRes, oRes, jRes, stRes] = await Promise.all([
+      const [accRes, qRes, mRes, umRes, oRes, jRes, stRes] = await Promise.all([
         api(`/api/accounts${forceAcc ? '?refresh=1' : ''}`),
         api('/api/drive/quota').catch(() => null),
         api('/api/drive/models').catch(() => ({})),
+        api('/api/user/models').catch(() => ({})),
         api('/api/drive/outputs').catch(() => []),
         api('/api/jobs').catch(() => []),
         api('/api/sync/tasks').catch(() => []),
@@ -247,6 +252,7 @@ export default function App() {
       }
       if (Array.isArray(stRes)) setSyncTasks(stRes)
       if (qRes) setQuota(qRes)
+      if (umRes) setUserModels(umRes)
       if (mRes) {
         setModels(mRes)
         const ckpts = mRes.checkpoints || []
@@ -455,10 +461,32 @@ export default function App() {
     e.preventDefault()
     return runAction('job:download', async () => {
       try {
-        const j = await api('/api/drive/download', { method: 'POST', body: JSON.stringify(dl) })
+        const endpoint = auth.authProvider === 'google' ? '/api/user/models/download' : '/api/drive/download'
+        const j = await api(endpoint, { method: 'POST', body: JSON.stringify(dl) })
         setJobs((prev) => [j, ...prev])
         setSelectedJobId(j.id)
         setDl((d) => ({ ...d, url: '', filename: '' }))
+      } catch (err) {
+        alert(err.message)
+      }
+    })
+  }
+
+  async function onImportMasterModel(m) {
+    if (!m?.id) return
+    return runAction(`model:import:${m.id}`, async () => {
+      try {
+        const j = await api('/api/user/models/import-master', {
+          method: 'POST',
+          body: JSON.stringify({
+            file_id: m.id,
+            category: m.category,
+            filename: m.name,
+            size_bytes: m.size_bytes || 0,
+          }),
+        })
+        setJobs((prev) => [j, ...prev])
+        setSelectedJobId(j.id)
       } catch (err) {
         alert(err.message)
       }
@@ -484,7 +512,8 @@ export default function App() {
       setModelOpErr('')
       setBusyMsg(`正在重命名 ${renameTarget.name}...`)
       try {
-        await api(`/api/drive/models/${renameTarget.id}/rename`, {
+        const base = auth.authProvider === 'google' ? '/api/user/models' : '/api/drive/models'
+        await api(`${base}/${renameTarget.id}/rename`, {
           method: 'POST',
           body: JSON.stringify({ name: renameValue.trim() }),
         })
@@ -505,7 +534,8 @@ export default function App() {
       setModelOpErr('')
       setBusyMsg(`正在移动 ${moveTarget.name} 到 models/${moveCategory}...`)
       try {
-        await api(`/api/drive/models/${moveTarget.id}/move`, {
+        const base = auth.authProvider === 'google' ? '/api/user/models' : '/api/drive/models'
+        await api(`${base}/${moveTarget.id}/move`, {
           method: 'POST',
           body: JSON.stringify({ category: moveCategory }),
         })
@@ -526,7 +556,8 @@ export default function App() {
     return runAction(`model:del:${m.id}`, async () => {
       setBusyMsg(`正在删除 ${m.name}...`)
       try {
-        await api(`/api/drive/models/${m.id}`, { method: 'DELETE' })
+        const base = auth.authProvider === 'google' ? '/api/user/models' : '/api/drive/models'
+        await api(`${base}/${m.id}`, { method: 'DELETE' })
         await refreshModelsAndQuota()
       } catch (err) {
         alert(err.message)
@@ -894,18 +925,12 @@ export default function App() {
 
   if (isAdminRoute && auth.authenticated) {
     return (
-      <div className="login-wrap">
-        <div className="login-card" style={{ textAlign: 'center' }}>
-          <h1 style={{ marginBottom: 6 }}>本地管理后台</h1>
-          <p style={{ marginBottom: 20 }}>当前账号：{auth.username}（功能预留，暂未开放）</p>
-          <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
-            <a href="/console" className="btn btn-primary btn-sm" style={{ textDecoration: 'none' }}>前往 /console</a>
-            <button className="btn btn-sm btn-danger" onClick={onLogout} disabled={isPending('auth:logout')}>
-              {isPending('auth:logout') ? '退出中...' : '退出登录'}
-            </button>
-          </div>
-        </div>
-      </div>
+      <AdminPanel
+        auth={auth}
+        theme={theme}
+        setTheme={setTheme}
+        onLogout={onLogout}
+      />
     )
   }
 
@@ -941,8 +966,10 @@ export default function App() {
   const latestDlJob = jobs.find((j) => j.type === 'download')
   const ckptList = models.checkpoints || []
 
-  // Flatten & filter models
-  const allModels = MODEL_CATEGORIES.flatMap((cat) => (models[cat] || []).map((m) => ({ ...m, category: cat })))
+  // Flatten & filter models (Google users see their personal library in ModelsTab)
+  const isGoogleUser = auth.authProvider === 'google'
+  const activeModelsMap = isGoogleUser ? userModels : models
+  const allModels = MODEL_CATEGORIES.flatMap((cat) => (activeModelsMap[cat] || []).map((m) => ({ ...m, category: cat })))
   const filteredModels = allModels.filter((m) => {
     if (modelCatFilter !== 'all' && m.category !== modelCatFilter) return false
     if (modelSearch.trim() && !m.name.toLowerCase().includes(modelSearch.trim().toLowerCase())) return false
@@ -1132,7 +1159,8 @@ export default function App() {
         <main className="container">
         {tab === 'models' && (
           <ModelsTab
-            models={models}
+            mode={isGoogleUser ? 'user' : 'admin'}
+            models={activeModelsMap}
             allModels={allModels}
             filteredModels={filteredModels}
             totalModelBytes={totalModelBytes}
@@ -1144,6 +1172,8 @@ export default function App() {
             onOpenRename={(m) => { setModelOpErr(''); setRenameTarget(m); setRenameValue(m.name) }}
             onOpenMove={(m) => { setModelOpErr(''); setMoveTarget(m); setMoveCategory(m.category) }}
             onDeleteModel={onDeleteModel}
+            masterModels={models}
+            onImportMasterModel={onImportMasterModel}
             accounts={accounts}
             dl={dl}
             setDl={setDl}
