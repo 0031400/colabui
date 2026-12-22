@@ -267,15 +267,30 @@ func (a *AuthManager) CurrentGoogleUser(r *http.Request) (*UserRecord, bool) {
 	return u, true
 }
 
-func (a *AuthManager) CurrentUser(r *http.Request) (string, bool) {
-	if u, ok := a.CurrentGoogleUser(r); ok {
-		return u.Email, true
-	}
+func (a *AuthManager) CurrentLocalAdmin(r *http.Request) (string, bool) {
 	c, err := r.Cookie(sessionCookieName)
 	if err != nil {
 		return "", false
 	}
 	return a.verifyToken(c.Value)
+}
+
+func (a *AuthManager) RequireLocalAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if _, ok := a.CurrentLocalAdmin(r); !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "请先在 /admin 登录本地管理员账号"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (a *AuthManager) CurrentUser(r *http.Request) (string, bool) {
+	if u, ok := a.CurrentGoogleUser(r); ok {
+		return u.Email, true
+	}
+	return a.CurrentLocalAdmin(r)
 }
 
 func (a *AuthManager) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -331,30 +346,38 @@ func (a *AuthManager) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (a *AuthManager) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	a.mu.RLock()
-	db := a.db
-	a.mu.RUnlock()
-	if db != nil {
-		if c, err := r.Cookie(userSessionCookieName); err == nil && c.Value != "" {
-			_ = db.DeleteSession(r.Context(), c.Value)
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	clearConsole := scope == "" || scope == "console"
+	clearAdmin := scope == "" || scope == "admin"
+
+	if clearConsole {
+		a.mu.RLock()
+		db := a.db
+		a.mu.RUnlock()
+		if db != nil {
+			if c, err := r.Cookie(userSessionCookieName); err == nil && c.Value != "" {
+				_ = db.DeleteSession(r.Context(), c.Value)
+			}
 		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     userSessionCookieName,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		})
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     userSessionCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	if clearAdmin {
+		http.SetCookie(w, &http.Cookie{
+			Name:     sessionCookieName,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -362,6 +385,49 @@ func (a *AuthManager) HandleMe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	cfg := a.Config()
 	googleEnabled := a.db != nil && strings.TrimSpace(cfg.GoogleClientID) != "" && strings.TrimSpace(cfg.GoogleClientSecret) != ""
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+
+	if scope == "admin" {
+		user, ok := a.CurrentLocalAdmin(r)
+		if !ok {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"authenticated":        false,
+				"google_oauth_enabled": googleEnabled,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"authenticated":        true,
+			"auth_provider":        "local",
+			"google_oauth_enabled": googleEnabled,
+			"username":             user,
+			"active_account":       cfg.ActiveAccount,
+		})
+		return
+	}
+
+	if scope == "console" {
+		u, ok := a.CurrentGoogleUser(r)
+		if !ok {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"authenticated":        false,
+				"google_oauth_enabled": googleEnabled,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"authenticated":        true,
+			"auth_provider":        "google",
+			"google_oauth_enabled": googleEnabled,
+			"user_id":              u.ID,
+			"username":             u.Email,
+			"email":                u.Email,
+			"name":                 u.Name,
+			"avatar_url":           u.AvatarURL,
+			"active_account":       cfg.ActiveAccount,
+		})
+		return
+	}
 
 	if u, ok := a.CurrentGoogleUser(r); ok {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -373,12 +439,11 @@ func (a *AuthManager) HandleMe(w http.ResponseWriter, r *http.Request) {
 			"email":                u.Email,
 			"name":                 u.Name,
 			"avatar_url":           u.AvatarURL,
-			"role":                 u.Role,
 			"active_account":       cfg.ActiveAccount,
 		})
 		return
 	}
-	user, ok := a.CurrentUser(r)
+	user, ok := a.CurrentLocalAdmin(r)
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authenticated":        false,
@@ -391,7 +456,6 @@ func (a *AuthManager) HandleMe(w http.ResponseWriter, r *http.Request) {
 		"auth_provider":        "local",
 		"google_oauth_enabled": googleEnabled,
 		"username":             user,
-		"role":                 "admin",
 		"active_account":       cfg.ActiveAccount,
 	})
 }

@@ -163,10 +163,8 @@ func main() {
 	}
 
 	isAdminUser := func(r *http.Request) bool {
-		if u, ok := auth.CurrentGoogleUser(r); ok {
-			return u.Role == "admin"
-		}
-		return true
+		_, ok := auth.CurrentLocalAdmin(r)
+		return ok
 	}
 
 	canAccessAccount := func(r *http.Request, acc string) bool {
@@ -1427,19 +1425,128 @@ func main() {
 		writeJSON(w, http.StatusOK, j)
 	}))
 
-	// Personal user Drive model library routes
+	// Dedicated Admin APIs (strictly local /admin session only, separated from /console)
+	mux.HandleFunc("GET /api/admin/drive/quota", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		force := r.URL.Query().Get("refresh") == "1"
+		raw, err := drive.Quota(r.Context(), force)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("GET /api/admin/drive/models", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		force := r.URL.Query().Get("refresh") == "1"
+		raw, err := drive.Models(r.Context(), force)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("POST /api/admin/drive/models/{id}/rename", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		raw, err := drive.RenameFile(r.Context(), id, req.Name)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("POST /api/admin/drive/models/{id}/move", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var req struct {
+			Category string `json:"category"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		raw, err := drive.MoveModel(r.Context(), id, req.Category)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("DELETE /api/admin/drive/models/{id}", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		raw, err := drive.DeleteFile(r.Context(), id)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("POST /api/admin/drive/download", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		var req DownloadModelRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if req.Account == "" {
+			req.Account = auth.Config().ActiveAccount
+		}
+		j, err := jobs.StartDownloadModel(req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, j)
+	}))
+
+	mux.HandleFunc("GET /api/admin/accounts", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		force := r.URL.Query().Get("refresh") == "1"
+		list, err := colab.ListAccounts(r.Context(), force)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		for i := range list {
+			enrichAccount(&list[i])
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"active_account": auth.Config().ActiveAccount,
+			"public_url":     auth.Config().PublicURL,
+			"accounts":       list,
+		})
+	}))
+
+	mux.HandleFunc("GET /api/admin/jobs", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, jobs.List())
+	}))
+
+	mux.HandleFunc("POST /api/admin/jobs/{id}/cancel", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		j, err := jobs.Cancel(r.PathValue("id"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, j)
+	}))
+
+	// Personal user Drive model library routes (Google user session only)
 	mux.HandleFunc("GET /api/user/models", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		u, ok := auth.CurrentGoogleUser(r)
 		if !ok {
-			// Local admin falls back to Master Drive view
-			force := r.URL.Query().Get("refresh") == "1"
-			raw, err := drive.Models(r.Context(), force)
-			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-				return
-			}
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			_, _ = w.Write(raw)
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "请先在 /console 使用 Google 账号登录"})
 			return
 		}
 		list, err := userAccounts.ListUserModels(r.Context(), u.ID)

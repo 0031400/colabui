@@ -271,7 +271,8 @@ export default function App() {
   }, [selectedJobId])
 
   useEffect(() => {
-    api('/api/auth/me')
+    const scope = window.location.pathname.startsWith('/admin') ? 'admin' : 'console'
+    api(`/api/auth/me?scope=${scope}`)
       .then((res) => {
         setAuth({
           loading: false,
@@ -303,7 +304,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (auth.authenticated) loadAll(false)
+    if (auth.authenticated && !window.location.pathname.startsWith('/admin')) loadAll(false)
   }, [auth.authenticated])
 
   // Poll sync queue every 1s while any sync task is pending/running
@@ -388,7 +389,8 @@ export default function App() {
 
   async function onLogout() {
     return runAction('auth:logout', async () => {
-      await api('/api/auth/logout', { method: 'POST' })
+      const scope = window.location.pathname.startsWith('/admin') ? 'admin' : 'console'
+      await api(`/api/auth/logout?scope=${scope}`, { method: 'POST' })
       setAuth({ loading: false, authenticated: false, username: '', activeAccount: 'acc1' })
     })
   }
@@ -461,8 +463,7 @@ export default function App() {
     e.preventDefault()
     return runAction('job:download', async () => {
       try {
-        const endpoint = auth.authProvider === 'google' ? '/api/user/models/download' : '/api/drive/download'
-        const j = await api(endpoint, { method: 'POST', body: JSON.stringify(dl) })
+        const j = await api('/api/user/models/download', { method: 'POST', body: JSON.stringify(dl) })
         setJobs((prev) => [j, ...prev])
         setSelectedJobId(j.id)
         setDl((d) => ({ ...d, url: '', filename: '' }))
@@ -512,8 +513,7 @@ export default function App() {
       setModelOpErr('')
       setBusyMsg(`正在重命名 ${renameTarget.name}...`)
       try {
-        const base = auth.authProvider === 'google' ? '/api/user/models' : '/api/drive/models'
-        await api(`${base}/${renameTarget.id}/rename`, {
+        await api(`/api/user/models/${renameTarget.id}/rename`, {
           method: 'POST',
           body: JSON.stringify({ name: renameValue.trim() }),
         })
@@ -534,8 +534,7 @@ export default function App() {
       setModelOpErr('')
       setBusyMsg(`正在移动 ${moveTarget.name} 到 models/${moveCategory}...`)
       try {
-        const base = auth.authProvider === 'google' ? '/api/user/models' : '/api/drive/models'
-        await api(`${base}/${moveTarget.id}/move`, {
+        await api(`/api/user/models/${moveTarget.id}/move`, {
           method: 'POST',
           body: JSON.stringify({ category: moveCategory }),
         })
@@ -556,8 +555,7 @@ export default function App() {
     return runAction(`model:del:${m.id}`, async () => {
       setBusyMsg(`正在删除 ${m.name}...`)
       try {
-        const base = auth.authProvider === 'google' ? '/api/user/models' : '/api/drive/models'
-        await api(`${base}/${m.id}`, { method: 'DELETE' })
+        await api(`/api/user/models/${m.id}`, { method: 'DELETE' })
         await refreshModelsAndQuota()
       } catch (err) {
         alert(err.message)
@@ -966,9 +964,8 @@ export default function App() {
   const latestDlJob = jobs.find((j) => j.type === 'download')
   const ckptList = models.checkpoints || []
 
-  // Flatten & filter models (Google users see their personal library in ModelsTab)
-  const isGoogleUser = auth.authProvider === 'google'
-  const activeModelsMap = isGoogleUser ? userModels : models
+  // /console strictly shows the user's own personal model library (no admin role branching)
+  const activeModelsMap = userModels
   const allModels = MODEL_CATEGORIES.flatMap((cat) => (activeModelsMap[cat] || []).map((m) => ({ ...m, category: cat })))
   const filteredModels = allModels.filter((m) => {
     if (modelCatFilter !== 'all' && m.category !== modelCatFilter) return false
@@ -1159,7 +1156,7 @@ export default function App() {
         <main className="container">
         {tab === 'models' && (
           <ModelsTab
-            mode={isGoogleUser ? 'user' : 'admin'}
+            mode="user"
             models={activeModelsMap}
             allModels={allModels}
             filteredModels={filteredModels}

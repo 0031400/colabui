@@ -53,8 +53,8 @@ export default function AdminPanel({
     return runAction('refresh:models', async () => {
       const qs = force ? '?refresh=1' : ''
       const [mRes, qRes] = await Promise.all([
-        api(`/api/drive/models${qs}`).catch(() => null),
-        api(`/api/drive/quota${qs}`).catch(() => null),
+        api(`/api/admin/drive/models${qs}`).catch(() => null),
+        api(`/api/admin/drive/quota${qs}`).catch(() => null),
       ])
       if (mRes) setModels(mRes)
       if (qRes) setQuota(qRes)
@@ -63,10 +63,10 @@ export default function AdminPanel({
 
   const loadAll = useCallback(async () => {
     const [accRes, mRes, qRes, jRes] = await Promise.all([
-      api('/api/accounts').catch(() => ({ accounts: [] })),
-      api('/api/drive/models').catch(() => ({})),
-      api('/api/drive/quota').catch(() => null),
-      api('/api/jobs').catch(() => []),
+      api('/api/admin/accounts').catch(() => ({ accounts: [] })),
+      api('/api/admin/drive/models').catch(() => ({})),
+      api('/api/admin/drive/quota').catch(() => null),
+      api('/api/admin/jobs').catch(() => []),
     ])
     const accList = accRes?.accounts || []
     setAccounts(accList)
@@ -89,7 +89,7 @@ export default function AdminPanel({
     if (!hasRunning) return
     const t = setInterval(async () => {
       try {
-        const list = await api('/api/jobs')
+        const list = await api('/api/admin/jobs')
         if (Array.isArray(list)) {
           setJobs(list)
           if (!list.some((j) => j.status === 'running')) {
@@ -105,7 +105,7 @@ export default function AdminPanel({
     e.preventDefault()
     return runAction('job:download', async () => {
       try {
-        const j = await api('/api/drive/download', { method: 'POST', body: JSON.stringify(dl) })
+        const j = await api('/api/admin/drive/download', { method: 'POST', body: JSON.stringify(dl) })
         setJobs((prev) => [j, ...prev])
         setDl((d) => ({ ...d, url: '', filename: '' }))
       } catch (err: any) {
@@ -117,7 +117,7 @@ export default function AdminPanel({
   async function onCancelJob(jobId: string) {
     return runAction(`job:cancel:${jobId}`, async () => {
       try {
-        const j = await api(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' })
+        const j = await api(`/api/admin/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' })
         setJobs((prev) => prev.map((x) => (x.id === jobId ? j : x)))
       } catch (err: any) {
         alert(err.message)
@@ -132,7 +132,7 @@ export default function AdminPanel({
       setModelOpErr('')
       setBusyMsg(`正在重命名 ${renameTarget.name}...`)
       try {
-        await api(`/api/drive/models/${renameTarget.id}/rename`, {
+        await api(`/api/admin/drive/models/${renameTarget.id}/rename`, {
           method: 'POST',
           body: JSON.stringify({ name: renameValue.trim() }),
         })
@@ -153,7 +153,7 @@ export default function AdminPanel({
       setModelOpErr('')
       setBusyMsg(`正在移动 ${moveTarget.name} 到 models/${moveCategory}...`)
       try {
-        await api(`/api/drive/models/${moveTarget.id}/move`, {
+        await api(`/api/admin/drive/models/${moveTarget.id}/move`, {
           method: 'POST',
           body: JSON.stringify({ category: moveCategory }),
         })
@@ -172,7 +172,7 @@ export default function AdminPanel({
     return runAction(`model:del:${m.id}`, async () => {
       setBusyMsg(`正在删除 ${m.name}...`)
       try {
-        await api(`/api/drive/models/${m.id}`, { method: 'DELETE' })
+        await api(`/api/admin/drive/models/${m.id}`, { method: 'DELETE' })
         await refreshModelsAndQuota(true)
       } catch (err: any) {
         alert(err.message)
