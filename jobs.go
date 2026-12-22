@@ -53,6 +53,11 @@ type DownloadModelRequest struct {
 	Token    string `json:"token"`
 }
 
+type queuedGenJob struct {
+	job *Job
+	req GenerateRequest
+}
+
 type JobManager struct {
 	baseDir       string
 	colab         *ColabManager
@@ -64,6 +69,8 @@ type JobManager struct {
 	mu            sync.RWMutex
 	jobs          []*Job
 	cancels       map[string]context.CancelFunc
+	genQueues     map[string][]queuedGenJob
+	genWorkers    map[string]bool
 	bootstrapMu   sync.Mutex
 	bootstrapping map[string]chan struct{}
 }
@@ -76,6 +83,8 @@ func NewJobManager(baseDir string, colab *ColabManager, drive *DriveManager, tun
 		tunnels:       tunnels,
 		auth:          auth,
 		cancels:       make(map[string]context.CancelFunc),
+		genQueues:     make(map[string][]queuedGenJob),
+		genWorkers:    make(map[string]bool),
 		bootstrapping: make(map[string]chan struct{}),
 	}
 	if b, err := os.ReadFile(filepath.Join(baseDir, "jobs.json")); err == nil {
@@ -253,6 +262,27 @@ func (jm *JobManager) Cancel(id string) (*Job, error) {
 	return &cp, nil
 }
 
+func (jm *JobManager) runSessionGenQueue(sessionKey string) {
+	for {
+		jm.mu.Lock()
+		q := jm.genQueues[sessionKey]
+		if len(q) == 0 {
+			delete(jm.genQueues, sessionKey)
+			delete(jm.genWorkers, sessionKey)
+			jm.mu.Unlock()
+			return
+		}
+		item := q[0]
+		jm.genQueues[sessionKey] = q[1:]
+		jm.mu.Unlock()
+
+		if !jm.markRunning(item.job.ID) {
+			continue
+		}
+		jm.executeZImageTemplate(item.job, item.req)
+	}
+}
+
 func (jm *JobManager) markRunning(id string) bool {
 	jm.mu.Lock()
 	var target *Job
@@ -366,9 +396,19 @@ func (jm *JobManager) StartGenerateBatch(req GenerateRequest) ([]*Job, error) {
 			jobs = append(jobs, j)
 			reqs = append(reqs, r)
 		}
+		sessionKey := req.Account + "/" + req.SID
+		items := make([]queuedGenJob, len(jobs))
+		for i := range jobs {
+			items[i] = queuedGenJob{job: jobs[i], req: reqs[i]}
+		}
 		jm.mu.Lock()
 		for i := len(jobs) - 1; i >= 0; i-- {
 			jm.jobs = append([]*Job{jobs[i]}, jm.jobs...)
+		}
+		jm.genQueues[sessionKey] = append(jm.genQueues[sessionKey], items...)
+		startWorker := !jm.genWorkers[sessionKey]
+		if startWorker {
+			jm.genWorkers[sessionKey] = true
 		}
 		jm.saveLocked()
 		jm.mu.Unlock()
@@ -376,14 +416,9 @@ func (jm *JobManager) StartGenerateBatch(req GenerateRequest) ([]*Job, error) {
 			jm.persistJobAsync(j)
 		}
 
-		go func() {
-			for i := range jobs {
-				if !jm.markRunning(jobs[i].ID) {
-					continue
-				}
-				jm.executeZImageTemplate(jobs[i], reqs[i])
-			}
-		}()
+		if startWorker {
+			go jm.runSessionGenQueue(sessionKey)
+		}
 		return jobs, nil
 	}
 	if req.Checkpoint == "" {
