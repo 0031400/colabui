@@ -119,7 +119,8 @@ func findDriveFile(list []whisperDriveFile, name string) (whisperDriveFile, bool
 	return whisperDriveFile{}, false
 }
 
-const whisperPyScript = `import json, os, sys
+const whisperPyScript = `import json, os, subprocess, sys
+import numpy as np
 from faster_whisper import WhisperModel
 
 cfg = json.loads(sys.argv[1])
@@ -134,6 +135,17 @@ if lang == "auto":
 vad_filter = bool(cfg.get("vad_filter", True))
 initial_prompt = (cfg.get("initial_prompt") or "").strip() or None
 
+def load_audio_ffmpeg(path, sr=16000):
+    cmd = [
+        "ffmpeg", "-nostdin", "-threads", "0", "-i", path,
+        "-f", "f32le", "-ac", "1", "-acodec", "pcm_f32le", "-ar", str(sr), "-"
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"ffmpeg 解码失败: {err[-400:]}")
+    return np.frombuffer(res.stdout, dtype=np.float32)
+
 device = "cuda"
 try:
     import torch
@@ -147,9 +159,12 @@ except Exception:
 print(json.dumps({"type": "stage", "pct": 22, "msg": f"正在加载模型 {model_name} ({device}/{compute_type})..."}), flush=True)
 model = WhisperModel(model_path, device=device, compute_type=compute_type)
 
+print(json.dumps({"type": "stage", "pct": 24, "msg": "正在使用 ffmpeg 解码音频..."}), flush=True)
+audio_arr = load_audio_ffmpeg(audio_path, 16000)
+
 print(json.dumps({"type": "stage", "pct": 26, "msg": "模型就绪，开始语音识别..."}), flush=True)
 segments, info = model.transcribe(
-    audio_path,
+    audio_arr,
     language=lang,
     vad_filter=vad_filter,
     initial_prompt=initial_prompt,
