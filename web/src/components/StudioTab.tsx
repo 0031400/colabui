@@ -196,7 +196,7 @@ export default function StudioTab({
                   ? 'badge-green'
                   : j.status === 'failed'
                     ? 'badge-red'
-                    : j.status === 'canceled'
+                    : j.status === 'canceled' || j.status === 'queued'
                       ? ''
                       : 'badge-amber'
               const statusLabel =
@@ -206,7 +206,9 @@ export default function StudioTab({
                     ? '失败'
                     : j.status === 'canceled'
                       ? '已取消'
-                      : '执行中'
+                      : j.status === 'queued'
+                        ? '队列中'
+                        : '执行中'
               return (
                 <div key={j.id} className="session-card">
                   <div className="session-head">

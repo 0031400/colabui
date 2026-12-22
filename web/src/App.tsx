@@ -409,13 +409,13 @@ export default function App() {
   // Poll jobs every 2.5s when any job is running
   useEffect(() => {
     if (!auth.authenticated) return
-    const hasRunning = jobs.some((j) => j.status === 'running')
+    const hasRunning = jobs.some((j) => j.status === 'running' || j.status === 'queued')
     if (!hasRunning) return
     const t = setInterval(async () => {
       try {
         const list = await api('/api/jobs')
         setJobs(list)
-        if (!list.some((j) => j.status === 'running')) {
+        if (!list.some((j) => j.status === 'running' || j.status === 'queued')) {
           api('/api/drive/outputs').then(setOutputs).catch(() => {})
           refreshModelsAndQuota()
           api('/api/accounts?refresh=1').then((r) => setAccounts(r.accounts || [])).catch(() => {})

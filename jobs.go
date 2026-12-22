@@ -82,7 +82,7 @@ func NewJobManager(baseDir string, colab *ColabManager, drive *DriveManager, tun
 		_ = json.Unmarshal(b, &jm.jobs)
 		// Mark any stale running jobs from previous process as failed
 		for _, j := range jm.jobs {
-			if j.Status == "running" {
+			if j.Status == "running" || j.Status == "queued" {
 				j.Status = "failed"
 				j.Error = "服务重启中断"
 			}
@@ -231,7 +231,7 @@ func (jm *JobManager) Cancel(id string) (*Job, error) {
 		jm.mu.Unlock()
 		return nil, fmt.Errorf("任务不存在")
 	}
-	if target.Status != "running" {
+	if target.Status != "running" && target.Status != "queued" {
 		cp := *target
 		jm.mu.Unlock()
 		return &cp, nil
@@ -251,6 +251,27 @@ func (jm *JobManager) Cancel(id string) (*Job, error) {
 		cancel()
 	}
 	return &cp, nil
+}
+
+func (jm *JobManager) markRunning(id string) bool {
+	jm.mu.Lock()
+	var target *Job
+	for _, j := range jm.jobs {
+		if j.ID == id {
+			target = j
+			break
+		}
+	}
+	if target == nil || target.Status != "queued" {
+		jm.mu.Unlock()
+		return false
+	}
+	target.Status = "running"
+	jm.saveLocked()
+	cp := *target
+	jm.mu.Unlock()
+	jm.persistJobAsync(&cp)
+	return true
 }
 
 func (jm *JobManager) finish(j *Job, status, errMsg string) {
@@ -338,7 +359,7 @@ func (jm *JobManager) StartGenerateBatch(req GenerateRequest) ([]*Job, error) {
 				Type:      "generate",
 				Account:   req.Account,
 				Hardware:  req.SID,
-				Status:    "running",
+				Status:    "queued",
 				Summary:   summary,
 				CreatedAt: nowStr,
 			}
@@ -357,7 +378,7 @@ func (jm *JobManager) StartGenerateBatch(req GenerateRequest) ([]*Job, error) {
 
 		go func() {
 			for i := range jobs {
-				if jm.Get(jobs[i].ID) == nil || jm.Get(jobs[i].ID).Status == "canceled" {
+				if !jm.markRunning(jobs[i].ID) {
 					continue
 				}
 				jm.executeZImageTemplate(jobs[i], reqs[i])
