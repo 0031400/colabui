@@ -21,6 +21,8 @@ export default function AccountsTab({
   onSyncOutputsNow,
   onToggleKeepalive,
   onDeleteSession,
+  onCancelJob,
+  isPending,
 }) {
   const runningComfyJob = jobs.find((j) => j.type === 'comfy_start' && j.status === 'running')
 
@@ -29,7 +31,9 @@ export default function AccountsTab({
       <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16, gap: 8, flexWrap: 'wrap' }}>
         <h2 style={{ margin: 0 }}>账号列表</h2>
         <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
-          <button className="btn btn-sm" onClick={refreshAllAccounts}>刷新全部账号</button>
+          <button className="btn btn-sm" disabled={isPending('accounts:refresh_all')} onClick={refreshAllAccounts}>
+            {isPending('accounts:refresh_all') ? '刷新中...' : '刷新全部账号'}
+          </button>
           <button className="btn btn-sm btn-primary" onClick={onOpenOAuth}>
             + 添加 / 重登 Google 账号
           </button>
@@ -38,9 +42,18 @@ export default function AccountsTab({
 
       {runningComfyJob && (
         <div className="card" style={{ marginBottom: 16 }}>
-          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
             <strong>{runningComfyJob.summary}</strong>
-            <span className="badge badge-amber">启动中</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span className="badge badge-amber">启动中</span>
+              <button
+                className="btn btn-sm btn-danger"
+                disabled={isPending(`job:cancel:${runningComfyJob.id}`)}
+                onClick={() => onCancelJob(runningComfyJob.id)}
+              >
+                {isPending(`job:cancel:${runningComfyJob.id}`) ? '取消中...' : '取消启动'}
+              </button>
+            </div>
           </div>
           <div className="log-box" style={{ maxHeight: 160 }}>{runningComfyJob.logs || '正在准备 ComfyUI 环境...'}</div>
         </div>
@@ -58,11 +71,17 @@ export default function AccountsTab({
                   {a.name === auth.activeAccount && <span className="badge badge-green">当前主力</span>}
                 </div>
                 <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
-                  <button className="btn btn-sm" onClick={() => refreshSingleAccount(a.name)}>刷新此号</button>
+                  <button className="btn btn-sm" disabled={isPending(`acc:refresh:${a.name}`)} onClick={() => refreshSingleAccount(a.name)}>
+                    {isPending(`acc:refresh:${a.name}`) ? '刷新中...' : '刷新此号'}
+                  </button>
                   {a.name !== auth.activeAccount && (
-                    <button className="btn btn-sm" onClick={() => onSwitchAccount(a.name)}>切换为此号</button>
+                    <button className="btn btn-sm" disabled={isPending(`acc:switch:${a.name}`)} onClick={() => onSwitchAccount(a.name)}>
+                      {isPending(`acc:switch:${a.name}`) ? '切换中...' : '切换为此号'}
+                    </button>
                   )}
-                  <button className="btn btn-sm btn-danger" onClick={() => onStopAll(a.name)}>全部停机</button>
+                  <button className="btn btn-sm btn-danger" disabled={isPending(`acc:stopall:${a.name}`)} onClick={() => onStopAll(a.name)}>
+                    {isPending(`acc:stopall:${a.name}`) ? '停机中...' : '全部停机'}
+                  </button>
                 </div>
               </div>
 
@@ -104,9 +123,10 @@ export default function AccountsTab({
                 <button
                   className="btn btn-sm btn-primary"
                   style={{ flex: '0 0 auto' }}
+                  disabled={isPending(`acc:createsess:${a.name}`)}
                   onClick={() => onCreateSession(a.name)}
                 >
-                  + 新增会话
+                  {isPending(`acc:createsess:${a.name}`) ? '创建中...' : '+ 新增会话'}
                 </button>
               </div>
 
@@ -165,20 +185,42 @@ export default function AccountsTab({
                         </div>
                       </div>
                       <div className="file-actions" style={{ flexWrap: 'wrap' }}>
-                        {!s.orphan && (
-                          s.comfy_running ? (
-                            <button className="btn btn-sm" onClick={() => onStopComfyUI(a.name, s.name)}>关闭 ComfyUI</button>
+                        {!s.orphan && (() => {
+                          const sessComfyJob = jobs.find((j) => j.type === 'comfy_start' && j.status === 'running' && j.account === a.name && j.hardware === `session:${s.name}`)
+                          if (sessComfyJob) {
+                            return (
+                              <button
+                                className="btn btn-sm btn-danger"
+                                disabled={isPending(`job:cancel:${sessComfyJob.id}`)}
+                                onClick={() => onCancelJob(sessComfyJob.id)}
+                              >
+                                {isPending(`job:cancel:${sessComfyJob.id}`) ? '取消中...' : '取消启动'}
+                              </button>
+                            )
+                          }
+                          const comfyBusy = isPending(`sess:comfy:${a.name}/${s.name}`)
+                          return s.comfy_running ? (
+                            <button className="btn btn-sm" disabled={comfyBusy} onClick={() => onStopComfyUI(a.name, s.name)}>
+                              {comfyBusy ? '关闭中...' : '关闭 ComfyUI'}
+                            </button>
                           ) : (
-                            <button className="btn btn-sm btn-primary" onClick={() => onStartComfyUI(a.name, s.name)}>开启 ComfyUI</button>
+                            <button className="btn btn-sm btn-primary" disabled={comfyBusy} onClick={() => onStartComfyUI(a.name, s.name)}>
+                              {comfyBusy ? '开启中...' : '开启 ComfyUI'}
+                            </button>
                           )
-                        )}
-                        {!s.orphan && (
-                          s.tunnel_enabled ? (
-                            <button className="btn btn-sm" onClick={() => onStopSessionTunnel(a.name, s.name)}>关闭转发</button>
+                        })()}
+                        {!s.orphan && (() => {
+                          const tunnelBusy = isPending(`sess:tunnel:${a.name}/${s.name}`)
+                          return s.tunnel_enabled ? (
+                            <button className="btn btn-sm" disabled={tunnelBusy} onClick={() => onStopSessionTunnel(a.name, s.name)}>
+                              {tunnelBusy ? '关闭中...' : '关闭转发'}
+                            </button>
                           ) : (
-                            <button className="btn btn-sm" onClick={() => onStartSessionTunnel(a.name, s.name)}>开启转发</button>
+                            <button className="btn btn-sm" disabled={tunnelBusy} onClick={() => onStartSessionTunnel(a.name, s.name)}>
+                              {tunnelBusy ? '开启中...' : '开启转发'}
+                            </button>
                           )
-                        )}
+                        })()}
                         {!s.orphan && s.tunnel_connected && s.proxy_path && (
                           <a
                             className="btn btn-sm btn-primary"
@@ -193,26 +235,36 @@ export default function AccountsTab({
                         {!s.orphan && (
                           <button
                             className="btn btn-sm"
+                            disabled={isPending(`sess:outsync:${a.name}/${s.name}`)}
                             onClick={() => onToggleOutputSync(a.name, s.name, s.auto_sync_outputs === false)}
                           >
-                            {s.auto_sync_outputs !== false ? '关闭存档' : '开启存档'}
+                            {isPending(`sess:outsync:${a.name}/${s.name}`) ? '切换中...' : (s.auto_sync_outputs !== false ? '关闭存档' : '开启存档')}
                           </button>
                         )}
                         {!s.orphan && (
                           <button
                             className="btn btn-sm"
+                            disabled={isPending(`sess:keepalive:${a.name}/${s.name}`)}
                             onClick={() => onToggleKeepalive(a.name, s.name, !s.keepalive_enabled)}
                           >
-                            {s.keepalive_enabled ? '关闭保活' : '开启保活'}
+                            {isPending(`sess:keepalive:${a.name}/${s.name}`) ? '切换中...' : (s.keepalive_enabled ? '关闭保活' : '开启保活')}
                           </button>
                         )}
                         {!s.orphan && s.agent_online && (
-                          <button className="btn btn-sm" onClick={() => onSyncOutputsNow(a.name, s.name)}>
-                            立即存档
+                          <button
+                            className="btn btn-sm"
+                            disabled={isPending(`sess:outnow:${a.name}/${s.name}`)}
+                            onClick={() => onSyncOutputsNow(a.name, s.name)}
+                          >
+                            {isPending(`sess:outnow:${a.name}/${s.name}`) ? '存档中...' : '立即存档'}
                           </button>
                         )}
-                        <button className="btn btn-sm btn-danger" onClick={() => onDeleteSession(a.name, s)}>
-                          删除会话
+                        <button
+                          className="btn btn-sm btn-danger"
+                          disabled={isPending(`sess:del:${a.name}/${s.orphan ? s.endpoint : s.name}`)}
+                          onClick={() => onDeleteSession(a.name, s)}
+                        >
+                          {isPending(`sess:del:${a.name}/${s.orphan ? s.endpoint : s.name}`) ? '删除中...' : '删除会话'}
                         </button>
                       </div>
                     </div>

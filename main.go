@@ -845,6 +845,15 @@ func main() {
 		writeJSON(w, http.StatusOK, j)
 	}))
 
+	mux.HandleFunc("POST /api/jobs/{id}/cancel", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		j, err := jobs.Cancel(r.PathValue("id"))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, j)
+	}))
+
 	mux.HandleFunc("POST /api/jobs/generate", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		var req GenerateRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

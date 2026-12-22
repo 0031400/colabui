@@ -58,6 +58,7 @@ type JobManager struct {
 	auth          *AuthManager
 	mu            sync.RWMutex
 	jobs          []*Job
+	cancels       map[string]context.CancelFunc
 	bootstrapMu   sync.Mutex
 	bootstrapping map[string]chan struct{}
 }
@@ -69,6 +70,7 @@ func NewJobManager(baseDir string, colab *ColabManager, drive *DriveManager, tun
 		drive:         drive,
 		tunnels:       tunnels,
 		auth:          auth,
+		cancels:       make(map[string]context.CancelFunc),
 		bootstrapping: make(map[string]chan struct{}),
 	}
 	if b, err := os.ReadFile(filepath.Join(baseDir, "jobs.json")); err == nil {
@@ -122,11 +124,60 @@ func (jm *JobManager) appendLog(j *Job, line string) {
 	jm.mu.Unlock()
 }
 
+func (jm *JobManager) registerCancel(id string, cancel context.CancelFunc) {
+	jm.mu.Lock()
+	jm.cancels[id] = cancel
+	jm.mu.Unlock()
+}
+
+func (jm *JobManager) clearCancel(id string) {
+	jm.mu.Lock()
+	delete(jm.cancels, id)
+	jm.mu.Unlock()
+}
+
+func (jm *JobManager) Cancel(id string) (*Job, error) {
+	jm.mu.Lock()
+	var target *Job
+	for _, j := range jm.jobs {
+		if j.ID == id {
+			target = j
+			break
+		}
+	}
+	if target == nil {
+		jm.mu.Unlock()
+		return nil, fmt.Errorf("任务不存在")
+	}
+	if target.Status != "running" {
+		cp := *target
+		jm.mu.Unlock()
+		return &cp, nil
+	}
+	cancel := jm.cancels[id]
+	delete(jm.cancels, id)
+	target.Status = "canceled"
+	target.Error = "已手动取消"
+	target.FinishedAt = time.Now().Format(time.RFC3339)
+	target.Logs += "[系统] 用户已手动取消该任务\n"
+	jm.saveLocked()
+	cp := *target
+	jm.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	return &cp, nil
+}
+
 func (jm *JobManager) finish(j *Job, status, errMsg string) {
 	jm.mu.Lock()
-	j.Status = status
-	j.Error = errMsg
-	j.FinishedAt = time.Now().Format(time.RFC3339)
+	delete(jm.cancels, j.ID)
+	if j.Status != "canceled" {
+		j.Status = status
+		j.Error = errMsg
+		j.FinishedAt = time.Now().Format(time.RFC3339)
+	}
 	jm.saveLocked()
 	jm.mu.Unlock()
 }
@@ -199,7 +250,11 @@ func (jm *JobManager) StartGenerate(req GenerateRequest) (*Job, error) {
 
 func (jm *JobManager) executeGenerate(j *Job, req GenerateRequest) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
+	jm.registerCancel(j.ID, cancel)
+	defer func() {
+		cancel()
+		jm.clearCancel(j.ID)
+	}()
 
 	accSh := filepath.Join(jm.baseDir, "colab_acc.sh")
 	session := "studio"
@@ -342,7 +397,11 @@ func (jm *JobManager) StartDownloadModel(req DownloadModelRequest) (*Job, error)
 
 func (jm *JobManager) executeDownload(j *Job, req DownloadModelRequest) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
+	jm.registerCancel(j.ID, cancel)
+	defer func() {
+		cancel()
+		jm.clearCancel(j.ID)
+	}()
 
 	accSh := filepath.Join(jm.baseDir, "colab_acc.sh")
 	session := "dl-worker"
@@ -548,7 +607,11 @@ func (jm *JobManager) StartSessionComfyUI(acc, sid, checkpoint, fallbackPublicUR
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
+		jm.registerCancel(j.ID, cancel)
+		defer func() {
+			cancel()
+			jm.clearCancel(j.ID)
+		}()
 
 		key := acc + "/" + sid
 		if !jm.tunnels.IsConnected(key) {

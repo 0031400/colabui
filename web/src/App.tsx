@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react'
+import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { MODEL_CATEGORIES, api, fmtBytes } from './api'
 import ModelsTab from './components/ModelsTab'
 import SyncTab from './components/SyncTab'
@@ -28,6 +28,27 @@ export default function App() {
   const [publicUrl, setPublicUrl] = useState('')
   const [selectedJobId, setSelectedJobId] = useState('')
   const [busyMsg, setBusyMsg] = useState('')
+  const [pendingActions, setPendingActions] = useState<Record<string, boolean>>({})
+  const pendingRef = useRef<Record<string, boolean>>({})
+
+  const isPending = useCallback((key: string) => !!pendingActions[key], [pendingActions])
+
+  const runAction = useCallback(async (key: string, fn: () => Promise<any>) => {
+    if (pendingRef.current[key]) return
+    pendingRef.current[key] = true
+    setPendingActions((prev) => ({ ...prev, [key]: true }))
+    try {
+      return await fn()
+    } finally {
+      delete pendingRef.current[key]
+      setPendingActions((prev) => {
+        if (!prev[key]) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+    }
+  }, [])
 
   // Per-account "add session" form state: { [accName]: { sid: '', gpu: 'T4' } }
   const [newSess, setNewSess] = useState({})
@@ -93,66 +114,76 @@ export default function App() {
   const [lightbox, setLightbox] = useState(null)
 
   const refreshModelsAndQuota = useCallback(async (force = true) => {
-    const qs = force ? '?refresh=1' : ''
-    const [mRes, qRes] = await Promise.all([
-      api(`/api/drive/models${qs}`).catch(() => null),
-      api(`/api/drive/quota${qs}`).catch(() => null),
-    ])
-    if (mRes) {
-      setModels(mRes)
-      const ckpts = mRes.checkpoints || []
-      if (ckpts.length > 0) {
-        setGen((g) => (ckpts.some((c) => c.name === g.checkpoint) ? g : { ...g, checkpoint: ckpts[0].name }))
+    return runAction('refresh:models', async () => {
+      const qs = force ? '?refresh=1' : ''
+      const [mRes, qRes] = await Promise.all([
+        api(`/api/drive/models${qs}`).catch(() => null),
+        api(`/api/drive/quota${qs}`).catch(() => null),
+      ])
+      if (mRes) {
+        setModels(mRes)
+        const ckpts = mRes.checkpoints || []
+        if (ckpts.length > 0) {
+          setGen((g) => (ckpts.some((c) => c.name === g.checkpoint) ? g : { ...g, checkpoint: ckpts[0].name }))
+        }
       }
-    }
-    if (qRes) setQuota(qRes)
-  }, [])
+      if (qRes) setQuota(qRes)
+    })
+  }, [runAction])
 
   const refreshQuotaOnly = useCallback(async () => {
-    setBusyMsg('正在刷新 Drive 配额...')
-    try {
-      const qRes = await api('/api/drive/quota?refresh=1')
-      if (qRes) setQuota(qRes)
-    } catch {}
-    finally {
-      setBusyMsg('')
-    }
-  }, [])
+    return runAction('refresh:quota', async () => {
+      setBusyMsg('正在刷新 Drive 配额...')
+      try {
+        const qRes = await api('/api/drive/quota?refresh=1')
+        if (qRes) setQuota(qRes)
+      } catch {}
+      finally {
+        setBusyMsg('')
+      }
+    })
+  }, [runAction])
 
   const refreshAllAccounts = useCallback(async () => {
-    setBusyMsg('正在刷新全部账号状态...')
-    try {
-      const res = await api('/api/accounts?refresh=1')
-      setAccounts(res.accounts || [])
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
-  }, [])
+    return runAction('accounts:refresh_all', async () => {
+      setBusyMsg('正在刷新全部账号状态...')
+      try {
+        const res = await api('/api/accounts?refresh=1')
+        setAccounts(res.accounts || [])
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
+  }, [runAction])
 
   const refreshSingleAccount = useCallback(async (accName) => {
-    setBusyMsg(`正在刷新 ${accName} 状态...`)
-    try {
-      const st = await api(`/api/accounts/${encodeURIComponent(accName)}/refresh`, { method: 'POST' })
-      setAccounts((prev) => prev.map((a) => (a.name === accName ? st : a)))
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
-  }, [])
+    return runAction(`acc:refresh:${accName}`, async () => {
+      setBusyMsg(`正在刷新 ${accName} 状态...`)
+      try {
+        const st = await api(`/api/accounts/${encodeURIComponent(accName)}/refresh`, { method: 'POST' })
+        setAccounts((prev) => prev.map((a) => (a.name === accName ? st : a)))
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
+  }, [runAction])
 
   const refreshOutputsOnly = useCallback(async () => {
-    setBusyMsg('正在刷新成品图库...')
-    try {
-      const list = await api('/api/drive/outputs?refresh=1')
-      if (Array.isArray(list)) setOutputs(list)
-    } catch {}
-    finally {
-      setBusyMsg('')
-    }
-  }, [])
+    return runAction('refresh:outputs', async () => {
+      setBusyMsg('正在刷新成品图库...')
+      try {
+        const list = await api('/api/drive/outputs?refresh=1')
+        if (Array.isArray(list)) setOutputs(list)
+      } catch {}
+      finally {
+        setBusyMsg('')
+      }
+    })
+  }, [runAction])
 
   const loadSessionModels = useCallback(async (key) => {
     if (!key) {
@@ -302,276 +333,326 @@ export default function App() {
 
   async function onLogin(e) {
     e.preventDefault()
-    setLoginErr('')
-    try {
-      const res = await api('/api/auth/login', { method: 'POST', body: JSON.stringify(loginForm) })
-      setAuth({ loading: false, authenticated: true, username: res.username, activeAccount: res.active_account || 'acc1' })
-      setLoginForm((f) => ({ ...f, password: '' }))
-    } catch (err) {
-      setLoginErr(err.message)
-    }
+    return runAction('auth:login', async () => {
+      setLoginErr('')
+      try {
+        const res = await api('/api/auth/login', { method: 'POST', body: JSON.stringify(loginForm) })
+        setAuth({ loading: false, authenticated: true, username: res.username, activeAccount: res.active_account || 'acc1' })
+        setLoginForm((f) => ({ ...f, password: '' }))
+      } catch (err) {
+        setLoginErr(err.message)
+      }
+    })
   }
 
   async function onLogout() {
-    await api('/api/auth/logout', { method: 'POST' })
-    setAuth({ loading: false, authenticated: false, username: '', activeAccount: 'acc1' })
+    return runAction('auth:logout', async () => {
+      await api('/api/auth/logout', { method: 'POST' })
+      setAuth({ loading: false, authenticated: false, username: '', activeAccount: 'acc1' })
+    })
   }
 
   async function onSwitchAccount(acc) {
-    try {
-      await api('/api/accounts/switch', { method: 'POST', body: JSON.stringify({ account: acc }) })
-      setAuth((a) => ({ ...a, activeAccount: acc }))
-      setGen((g) => ({ ...g, account: acc }))
-      setDl((d) => ({ ...d, account: acc }))
-    } catch (err) {
-      alert(err.message)
-    }
+    return runAction(`acc:switch:${acc}`, async () => {
+      try {
+        await api('/api/accounts/switch', { method: 'POST', body: JSON.stringify({ account: acc }) })
+        setAuth((a) => ({ ...a, activeAccount: acc }))
+        setGen((g) => ({ ...g, account: acc }))
+        setDl((d) => ({ ...d, account: acc }))
+      } catch (err) {
+        alert(err.message)
+      }
+    })
   }
 
   async function onStartRuntime(acc, gpu) {
-    setBusyMsg(`正在为 ${acc} 启动 ${gpu} 运行时...`)
-    try {
-      await api(`/api/accounts/${acc}/start`, { method: 'POST', body: JSON.stringify({ session: 'studio', gpu }) })
-      await loadAll(true)
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    return runAction(`acc:start:${acc}`, async () => {
+      setBusyMsg(`正在为 ${acc} 启动 ${gpu} 运行时...`)
+      try {
+        await api(`/api/accounts/${acc}/start`, { method: 'POST', body: JSON.stringify({ session: 'studio', gpu }) })
+        await loadAll(true)
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
   }
 
   async function onStopAll(acc) {
-    setBusyMsg(`正在释放 ${acc} 所有会话...`)
-    try {
-      await api(`/api/accounts/${acc}/stop`, { method: 'POST' })
-      await loadAll(true)
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    return runAction(`acc:stopall:${acc}`, async () => {
+      setBusyMsg(`正在释放 ${acc} 所有会话...`)
+      try {
+        await api(`/api/accounts/${acc}/stop`, { method: 'POST' })
+        await loadAll(true)
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
   }
 
   async function onGenerate(e) {
     e.preventDefault()
-    try {
-      const j = await api('/api/jobs/generate', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...gen,
-          width: Number(gen.width),
-          height: Number(gen.height),
-          steps: Number(gen.steps),
-          cfg: Number(gen.cfg),
-          seed: Number(gen.seed),
-        }),
-      })
-      setJobs((prev) => [j, ...prev])
-      setSelectedJobId(j.id)
-    } catch (err) {
-      alert(err.message)
-    }
+    return runAction('job:generate', async () => {
+      try {
+        const j = await api('/api/jobs/generate', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...gen,
+            width: Number(gen.width),
+            height: Number(gen.height),
+            steps: Number(gen.steps),
+            cfg: Number(gen.cfg),
+            seed: Number(gen.seed),
+          }),
+        })
+        setJobs((prev) => [j, ...prev])
+        setSelectedJobId(j.id)
+      } catch (err) {
+        alert(err.message)
+      }
+    })
   }
 
   async function onDownloadModel(e) {
     e.preventDefault()
-    try {
-      const j = await api('/api/drive/download', { method: 'POST', body: JSON.stringify(dl) })
-      setJobs((prev) => [j, ...prev])
-      setSelectedJobId(j.id)
-      setDl((d) => ({ ...d, url: '', filename: '' }))
-    } catch (err) {
-      alert(err.message)
-    }
+    return runAction('job:download', async () => {
+      try {
+        const j = await api('/api/drive/download', { method: 'POST', body: JSON.stringify(dl) })
+        setJobs((prev) => [j, ...prev])
+        setSelectedJobId(j.id)
+        setDl((d) => ({ ...d, url: '', filename: '' }))
+      } catch (err) {
+        alert(err.message)
+      }
+    })
+  }
+
+  async function onCancelJob(jobId) {
+    if (!jobId) return
+    return runAction(`job:cancel:${jobId}`, async () => {
+      try {
+        const j = await api(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' })
+        setJobs((prev) => prev.map((x) => (x.id === jobId ? j : x)))
+      } catch (err) {
+        alert(err.message)
+      }
+    })
   }
 
   async function onConfirmRename(e) {
     e.preventDefault()
     if (!renameTarget) return
-    setModelOpErr('')
-    setBusyMsg(`正在重命名 ${renameTarget.name}...`)
-    try {
-      await api(`/api/drive/models/${renameTarget.id}/rename`, {
-        method: 'POST',
-        body: JSON.stringify({ name: renameValue.trim() }),
-      })
-      setRenameTarget(null)
-      await refreshModelsAndQuota()
-    } catch (err) {
-      setModelOpErr(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    return runAction('modal:rename', async () => {
+      setModelOpErr('')
+      setBusyMsg(`正在重命名 ${renameTarget.name}...`)
+      try {
+        await api(`/api/drive/models/${renameTarget.id}/rename`, {
+          method: 'POST',
+          body: JSON.stringify({ name: renameValue.trim() }),
+        })
+        setRenameTarget(null)
+        await refreshModelsAndQuota()
+      } catch (err) {
+        setModelOpErr(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
   }
 
   async function onConfirmMove(e) {
     e.preventDefault()
     if (!moveTarget) return
-    setModelOpErr('')
-    setBusyMsg(`正在移动 ${moveTarget.name} 到 models/${moveCategory}...`)
-    try {
-      await api(`/api/drive/models/${moveTarget.id}/move`, {
-        method: 'POST',
-        body: JSON.stringify({ category: moveCategory }),
-      })
-      setMoveTarget(null)
-      await refreshModelsAndQuota()
-    } catch (err) {
-      setModelOpErr(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    return runAction('modal:move', async () => {
+      setModelOpErr('')
+      setBusyMsg(`正在移动 ${moveTarget.name} 到 models/${moveCategory}...`)
+      try {
+        await api(`/api/drive/models/${moveTarget.id}/move`, {
+          method: 'POST',
+          body: JSON.stringify({ category: moveCategory }),
+        })
+        setMoveTarget(null)
+        await refreshModelsAndQuota()
+      } catch (err) {
+        setModelOpErr(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
   }
 
   async function onDeleteModel(m) {
     if (!confirm(`确定永久删除 Google Drive 中的模型文件？\n\nmodels/${m.category}/${m.name} (${fmtBytes(m.size_bytes)})\n\n删除后将立即释放 Drive 空间且无法恢复。`)) {
       return
     }
-    setBusyMsg(`正在删除 ${m.name}...`)
-    try {
-      await api(`/api/drive/models/${m.id}`, { method: 'DELETE' })
-      await refreshModelsAndQuota()
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    return runAction(`model:del:${m.id}`, async () => {
+      setBusyMsg(`正在删除 ${m.name}...`)
+      try {
+        await api(`/api/drive/models/${m.id}`, { method: 'DELETE' })
+        await refreshModelsAndQuota()
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
   }
 
   async function onStartOAuth() {
-    setOauthMsg('正在请求 Google 授权链接...')
-    setOauthUrl('')
-    try {
-      const res = await api('/api/accounts/oauth/start', { method: 'POST', body: JSON.stringify({ account: oauthAcc }) })
-      setOauthUrl(res.url)
-      setOauthMsg('请打开链接登录对应 Google 账号，并将授权码尽快粘贴到下方')
-    } catch (err) {
-      setOauthMsg(err.message)
-    }
+    return runAction('oauth:start', async () => {
+      setOauthMsg('正在请求 Google 授权链接...')
+      setOauthUrl('')
+      try {
+        const res = await api('/api/accounts/oauth/start', { method: 'POST', body: JSON.stringify({ account: oauthAcc }) })
+        setOauthUrl(res.url)
+        setOauthMsg('请打开链接登录对应 Google 账号，并将授权码尽快粘贴到下方')
+      } catch (err) {
+        setOauthMsg(err.message)
+      }
+    })
   }
 
   async function onCompleteOAuth() {
-    setOauthMsg('正在校验授权码...')
-    try {
-      await api('/api/accounts/oauth/complete', {
-        method: 'POST',
-        body: JSON.stringify({ account: oauthAcc, code: oauthCode }),
-      })
-      setOauthMsg('登录成功！')
-      setOauthUrl('')
-      setOauthCode('')
-      await loadAll(true)
-      setTimeout(() => setOauthModal(false), 800)
-    } catch (err) {
-      setOauthMsg(err.message)
-    }
+    return runAction('oauth:complete', async () => {
+      setOauthMsg('正在校验授权码...')
+      try {
+        await api('/api/accounts/oauth/complete', {
+          method: 'POST',
+          body: JSON.stringify({ account: oauthAcc, code: oauthCode }),
+        })
+        setOauthMsg('登录成功！')
+        setOauthUrl('')
+        setOauthCode('')
+        await loadAll(true)
+        setTimeout(() => setOauthModal(false), 800)
+      } catch (err) {
+        setOauthMsg(err.message)
+      }
+    })
   }
 
   async function onChangePassword(e) {
     e.preventDefault()
-    setPwMsg('')
-    try {
-      await api('/api/auth/password', { method: 'POST', body: JSON.stringify(pwForm) })
-      setPwMsg('密码修改成功')
-      setPwForm({ old_password: '', new_password: '' })
-      setTimeout(() => setPwModal(false), 800)
-    } catch (err) {
-      setPwMsg(err.message)
-    }
+    return runAction('modal:pw', async () => {
+      setPwMsg('')
+      try {
+        await api('/api/auth/password', { method: 'POST', body: JSON.stringify(pwForm) })
+        setPwMsg('密码修改成功')
+        setPwForm({ old_password: '', new_password: '' })
+        setTimeout(() => setPwModal(false), 800)
+      } catch (err) {
+        setPwMsg(err.message)
+      }
+    })
   }
 
   async function onSaveConfig(e) {
     e.preventDefault()
-    setCfgMsg('')
-    try {
-      const res = await api('/api/config', {
-        method: 'POST',
-        body: JSON.stringify({ public_url: cfgPublicUrl.trim() }),
-      })
-      setPublicUrl(res.public_url || '')
-      setCfgMsg('保存成功')
-      setTimeout(() => setCfgModal(false), 600)
-    } catch (err) {
-      setCfgMsg(err.message)
-    }
+    return runAction('modal:cfg', async () => {
+      setCfgMsg('')
+      try {
+        const res = await api('/api/config', {
+          method: 'POST',
+          body: JSON.stringify({ public_url: cfgPublicUrl.trim() }),
+        })
+        setPublicUrl(res.public_url || '')
+        setCfgMsg('保存成功')
+        setTimeout(() => setCfgModal(false), 600)
+      } catch (err) {
+        setCfgMsg(err.message)
+      }
+    })
   }
 
   async function onCreateSession(acc) {
-    const spec = newSess[acc] || { sid: '', gpu: 'T4' }
-    setBusyMsg(`正在为 ${acc} 新增 ${spec.gpu} 会话...`)
-    try {
-      await api(`/api/accounts/${acc}/sessions`, {
-        method: 'POST',
-        body: JSON.stringify({ sid: (spec.sid || '').trim(), gpu: spec.gpu || 'T4' }),
-      })
-      setNewSess((prev) => ({ ...prev, [acc]: { sid: '', gpu: spec.gpu || 'T4' } }))
-      await loadAll(true)
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    return runAction(`acc:createsess:${acc}`, async () => {
+      const spec = newSess[acc] || { sid: '', gpu: 'T4' }
+      setBusyMsg(`正在为 ${acc} 新增 ${spec.gpu} 会话...`)
+      try {
+        await api(`/api/accounts/${acc}/sessions`, {
+          method: 'POST',
+          body: JSON.stringify({ sid: (spec.sid || '').trim(), gpu: spec.gpu || 'T4' }),
+        })
+        setNewSess((prev) => ({ ...prev, [acc]: { sid: '', gpu: spec.gpu || 'T4' } }))
+        await loadAll(true)
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
   }
 
   async function onDeleteSession(acc, s) {
     const label = s.orphan ? s.endpoint : s.name
     if (!confirm(`确定删除 ${acc} 的会话 [${label}] (${s.hardware}) 吗？`)) return
-    setBusyMsg(`正在删除 ${acc} 会话 [${label}]...`)
-    try {
-      const sidParam = encodeURIComponent(s.orphan ? 'orphan' : s.name)
-      const qs = s.orphan ? `?endpoint=${encodeURIComponent(s.endpoint)}` : ''
-      await api(`/api/accounts/${acc}/sessions/${sidParam}${qs}`, { method: 'DELETE' })
-      await loadAll(true)
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    return runAction(`sess:del:${acc}/${label}`, async () => {
+      setBusyMsg(`正在删除 ${acc} 会话 [${label}]...`)
+      try {
+        const sidParam = encodeURIComponent(s.orphan ? 'orphan' : s.name)
+        const qs = s.orphan ? `?endpoint=${encodeURIComponent(s.endpoint)}` : ''
+        await api(`/api/accounts/${acc}/sessions/${sidParam}${qs}`, { method: 'DELETE' })
+        await loadAll(true)
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
   }
 
   async function onStartComfyUI(acc, sid) {
-    setBusyMsg(`正在会话 ${acc}/${sid} 开启 ComfyUI...`)
-    try {
-      const res = await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/comfyui/start`, {
-        method: 'POST',
-        body: JSON.stringify({}),
-      })
-      if (res.job) {
-        setJobs((prev) => [res.job, ...prev])
-        setSelectedJobId(res.job.id)
+    return runAction(`sess:comfy:${acc}/${sid}`, async () => {
+      setBusyMsg(`正在会话 ${acc}/${sid} 开启 ComfyUI...`)
+      try {
+        const res = await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/comfyui/start`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        })
+        if (res.job) {
+          setJobs((prev) => [res.job, ...prev])
+          setSelectedJobId(res.job.id)
+        }
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
       }
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    })
   }
 
   async function onStopComfyUI(acc, sid) {
-    setBusyMsg(`正在关闭会话 ${acc}/${sid} 的 ComfyUI...`)
-    try {
-      await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/comfyui/stop`, { method: 'POST' })
-      await loadAll(false)
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    return runAction(`sess:comfy:${acc}/${sid}`, async () => {
+      setBusyMsg(`正在关闭会话 ${acc}/${sid} 的 ComfyUI...`)
+      try {
+        await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/comfyui/stop`, { method: 'POST' })
+        await loadAll(false)
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
   }
 
   async function onStartSessionTunnel(acc, sid) {
-    setBusyMsg(`正在开启会话 ${acc}/${sid} 转发...`)
-    try {
-      await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/tunnel/start`, { method: 'POST' })
-      await loadAll(false)
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    return runAction(`sess:tunnel:${acc}/${sid}`, async () => {
+      setBusyMsg(`正在开启会话 ${acc}/${sid} 转发...`)
+      try {
+        await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/tunnel/start`, { method: 'POST' })
+        await loadAll(false)
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
   }
 
-  async function onEnqueueSync(items) {
+  async function onEnqueueSync(items, actionKey = 'sync:enqueue_batch') {
     if (!syncSessionKey) {
       alert('请先在右侧选择一个 Go Agent 在线的会话')
       return
@@ -580,141 +661,159 @@ export default function App() {
       alert('请先勾选要同步的模型文件')
       return
     }
-    const [acc, sid] = syncSessionKey.split('/')
-    try {
-      await api('/api/sync/enqueue', {
-        method: 'POST',
-        body: JSON.stringify({
-          account: acc,
-          sid,
-          items: items.map((m) => ({
-            file_id: m.id,
-            category: m.category,
-            filename: m.name,
-            total_bytes: m.size_bytes || 0,
-          })),
-        }),
-      })
-      setSyncChecked({})
-      await loadSyncTasks()
-    } catch (err) {
-      alert(err.message)
-    }
+    return runAction(actionKey, async () => {
+      const [acc, sid] = syncSessionKey.split('/')
+      try {
+        await api('/api/sync/enqueue', {
+          method: 'POST',
+          body: JSON.stringify({
+            account: acc,
+            sid,
+            items: items.map((m) => ({
+              file_id: m.id,
+              category: m.category,
+              filename: m.name,
+              total_bytes: m.size_bytes || 0,
+            })),
+          }),
+        })
+        setSyncChecked({})
+        await loadSyncTasks()
+      } catch (err) {
+        alert(err.message)
+      }
+    })
   }
 
-  async function onPushSessionModels(items) {
+  async function onPushSessionModels(items, actionKey = 'sync:push_batch') {
     if (!syncSessionKey) {
       alert('请先在右侧选择一个 Go Agent 在线的会话')
       return
     }
     if (!items || items.length === 0) return
-    const [acc, sid] = syncSessionKey.split('/')
-    try {
-      await api('/api/sync/push', {
-        method: 'POST',
-        body: JSON.stringify({
-          account: acc,
-          sid,
-          items: items.map((m) => ({
-            category: m.category,
-            filename: m.name,
-            total_bytes: m.size_bytes || 0,
-          })),
-        }),
-      })
-      await loadSyncTasks()
-    } catch (err) {
-      alert(err.message)
-    }
+    return runAction(actionKey, async () => {
+      const [acc, sid] = syncSessionKey.split('/')
+      try {
+        await api('/api/sync/push', {
+          method: 'POST',
+          body: JSON.stringify({
+            account: acc,
+            sid,
+            items: items.map((m) => ({
+              category: m.category,
+              filename: m.name,
+              total_bytes: m.size_bytes || 0,
+            })),
+          }),
+        })
+        await loadSyncTasks()
+      } catch (err) {
+        alert(err.message)
+      }
+    })
   }
 
   async function onCancelSyncTask(taskId) {
-    try {
-      await api(`/api/sync/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' })
-      await loadSyncTasks()
-    } catch (err) {
-      alert(err.message)
-    }
+    return runAction(`sync:cancel:${taskId}`, async () => {
+      try {
+        await api(`/api/sync/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' })
+        await loadSyncTasks()
+      } catch (err) {
+        alert(err.message)
+      }
+    })
   }
 
   async function onClearSyncTasks() {
-    try {
-      await api('/api/sync/tasks/clear', { method: 'POST' })
-      await loadSyncTasks()
-    } catch (err) {
-      alert(err.message)
-    }
+    return runAction('sync:clear', async () => {
+      try {
+        await api('/api/sync/tasks/clear', { method: 'POST' })
+        await loadSyncTasks()
+      } catch (err) {
+        alert(err.message)
+      }
+    })
   }
 
   async function onDeleteSessionModel(cat, filename) {
     if (!syncSessionKey) return
     if (!confirm(`确定从会话 ${syncSessionKey} 中删除 models/${cat}/${filename} 吗？（不影响主仓 Google Drive）`)) return
-    const [acc, sid] = syncSessionKey.split('/')
-    try {
-      await api(`/api/sync/session/${encodeURIComponent(acc)}/${encodeURIComponent(sid)}/models`, {
-        method: 'DELETE',
-        body: JSON.stringify({ category: cat, filename }),
-      })
-      await loadSessionModels(syncSessionKey)
-    } catch (err) {
-      alert(err.message)
-    }
+    return runAction(`sync:del:${cat}/${filename}`, async () => {
+      const [acc, sid] = syncSessionKey.split('/')
+      try {
+        await api(`/api/sync/session/${encodeURIComponent(acc)}/${encodeURIComponent(sid)}/models`, {
+          method: 'DELETE',
+          body: JSON.stringify({ category: cat, filename }),
+        })
+        await loadSessionModels(syncSessionKey)
+      } catch (err) {
+        alert(err.message)
+      }
+    })
   }
 
   async function onStopSessionTunnel(acc, sid) {
-    setBusyMsg(`正在关闭会话 ${acc}/${sid} 转发...`)
-    try {
-      await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/tunnel/stop`, { method: 'POST' })
-      await loadAll(false)
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    return runAction(`sess:tunnel:${acc}/${sid}`, async () => {
+      setBusyMsg(`正在关闭会话 ${acc}/${sid} 转发...`)
+      try {
+        await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/tunnel/stop`, { method: 'POST' })
+        await loadAll(false)
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
+      }
+    })
   }
 
   async function onToggleKeepalive(acc, sid, enabled) {
-    try {
-      await api(`/api/accounts/${encodeURIComponent(acc)}/sessions/${encodeURIComponent(sid)}/keepalive`, {
-        method: 'POST',
-        body: JSON.stringify({ enabled }),
-      })
-      await loadAll(false)
-    } catch (err) {
-      alert(err.message)
-    }
+    return runAction(`sess:keepalive:${acc}/${sid}`, async () => {
+      try {
+        await api(`/api/accounts/${encodeURIComponent(acc)}/sessions/${encodeURIComponent(sid)}/keepalive`, {
+          method: 'POST',
+          body: JSON.stringify({ enabled }),
+        })
+        await loadAll(false)
+      } catch (err) {
+        alert(err.message)
+      }
+    })
   }
 
   async function onToggleOutputSync(acc, sid, enabled) {
-    try {
-      await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/output-sync`, {
-        method: 'POST',
-        body: JSON.stringify({ enabled }),
-      })
-      await loadAll(false)
-    } catch (err) {
-      alert(err.message)
-    }
+    return runAction(`sess:outsync:${acc}/${sid}`, async () => {
+      try {
+        await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/output-sync`, {
+          method: 'POST',
+          body: JSON.stringify({ enabled }),
+        })
+        await loadAll(false)
+      } catch (err) {
+        alert(err.message)
+      }
+    })
   }
 
   async function onSyncOutputsNow(acc, sid) {
-    setBusyMsg(`正在将 ${acc}/${sid} 的 output 归档到主网盘...`)
-    try {
-      const res = await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/output-sync/now`, {
-        method: 'POST',
-      })
-      const count = res?.data?.uploaded ?? 0
-      await loadAll(false)
-      if (count > 0) {
-        alert(`已归档 ${count} 个新成品到主网盘 AI_Studio/output/`)
-      } else {
-        alert('没有新的成品需要归档')
+    return runAction(`sess:outnow:${acc}/${sid}`, async () => {
+      setBusyMsg(`正在将 ${acc}/${sid} 的 output 归档到主网盘...`)
+      try {
+        const res = await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/output-sync/now`, {
+          method: 'POST',
+        })
+        const count = res?.data?.uploaded ?? 0
+        await loadAll(false)
+        if (count > 0) {
+          alert(`已归档 ${count} 个新成品到主网盘 AI_Studio/output/`)
+        } else {
+          alert('没有新的成品需要归档')
+        }
+      } catch (err) {
+        alert(err.message)
+      } finally {
+        setBusyMsg('')
       }
-    } catch (err) {
-      alert(err.message)
-    } finally {
-      setBusyMsg('')
-    }
+    })
   }
 
   if (auth.loading) return <div className="login-wrap">加载中...</div>
@@ -745,8 +844,8 @@ export default function App() {
             />
           </div>
           {loginErr && <div className="err-text">{loginErr}</div>}
-          <button className="btn btn-primary" style={{ width: '100%', marginTop: 14 }} type="submit">
-            登录控制台
+          <button className="btn btn-primary" style={{ width: '100%', marginTop: 14 }} type="submit" disabled={isPending('auth:login')}>
+            {isPending('auth:login') ? '登录中...' : '登录控制台'}
           </button>
         </form>
       </div>
@@ -886,8 +985,8 @@ export default function App() {
               修改密码
             </button>
           </div>
-          <button className="foot-btn foot-btn-danger" style={{ width: '100%' }} onClick={onLogout}>
-            退出登录
+          <button className="foot-btn foot-btn-danger" style={{ width: '100%' }} onClick={onLogout} disabled={isPending('auth:logout')}>
+            {isPending('auth:logout') ? '退出中...' : '退出登录'}
           </button>
         </div>
       </aside>
@@ -926,6 +1025,8 @@ export default function App() {
             setDl={setDl}
             onDownloadModel={onDownloadModel}
             latestDlJob={latestDlJob}
+            onCancelJob={onCancelJob}
+            isPending={isPending}
           />
         )}
 
@@ -950,6 +1051,7 @@ export default function App() {
             syncTasks={syncTasks}
             onCancelSyncTask={onCancelSyncTask}
             onClearSyncTasks={onClearSyncTasks}
+            isPending={isPending}
           />
         )}
 
@@ -963,6 +1065,8 @@ export default function App() {
             jobs={jobs}
             activeJob={activeJob}
             setSelectedJobId={setSelectedJobId}
+            onCancelJob={onCancelJob}
+            isPending={isPending}
           />
         )}
 
@@ -987,6 +1091,8 @@ export default function App() {
             onSyncOutputsNow={onSyncOutputsNow}
             onToggleKeepalive={onToggleKeepalive}
             onDeleteSession={onDeleteSession}
+            onCancelJob={onCancelJob}
+            isPending={isPending}
           />
         )}
 
@@ -995,12 +1101,14 @@ export default function App() {
             outputs={outputs}
             refreshOutputsOnly={refreshOutputsOnly}
             onSelectLightbox={setLightbox}
+            isPending={isPending}
           />
         )}
         </main>
       </div>
 
       <Modals
+        isPending={isPending}
         renameTarget={renameTarget}
         setRenameTarget={setRenameTarget}
         renameValue={renameValue}

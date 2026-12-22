@@ -19,13 +19,18 @@ export default function ModelsTab({
   setDl,
   onDownloadModel,
   latestDlJob,
+  onCancelJob,
+  isPending,
 }) {
+  const dlRunning = latestDlJob?.status === 'running'
   return (
     <div className="grid-2">
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
           <h2 style={{ margin: 0 }}>模型文件管理（共 {allModels.length} 个 · {fmtBytes(totalModelBytes)}）</h2>
-          <button className="btn btn-sm" style={{ flex: '0 0 auto' }} onClick={refreshModelsAndQuota}>刷新列表</button>
+          <button className="btn btn-sm" style={{ flex: '0 0 auto' }} disabled={isPending('refresh:models')} onClick={() => refreshModelsAndQuota(true)}>
+            {isPending('refresh:models') ? '刷新中...' : '刷新列表'}
+          </button>
         </div>
 
         <div className="pill-bar">
@@ -73,9 +78,11 @@ export default function ModelsTab({
                 </div>
               </div>
               <div className="file-actions">
-                <button className="btn btn-sm" onClick={() => onOpenRename(m)}>重命名</button>
-                <button className="btn btn-sm" onClick={() => onOpenMove(m)}>移动</button>
-                <button className="btn btn-sm btn-danger" onClick={() => onDeleteModel(m)}>删除</button>
+                <button className="btn btn-sm" disabled={isPending(`model:del:${m.id}`)} onClick={() => onOpenRename(m)}>重命名</button>
+                <button className="btn btn-sm" disabled={isPending(`model:del:${m.id}`)} onClick={() => onOpenMove(m)}>移动</button>
+                <button className="btn btn-sm btn-danger" disabled={isPending(`model:del:${m.id}`)} onClick={() => onDeleteModel(m)}>
+                  {isPending(`model:del:${m.id}`) ? '删除中...' : '删除'}
+                </button>
               </div>
             </div>
           ))
@@ -136,18 +143,41 @@ export default function ModelsTab({
               placeholder="公开直链可留空"
             />
           </div>
-          <button className="btn btn-primary" style={{ width: '100%' }} type="submit">
-            开始云端离线拉取（不走本机流量）
-          </button>
+          {dlRunning ? (
+            <button
+              className="btn btn-danger"
+              style={{ width: '100%' }}
+              type="button"
+              disabled={isPending(`job:cancel:${latestDlJob.id}`)}
+              onClick={() => onCancelJob(latestDlJob.id)}
+            >
+              {isPending(`job:cancel:${latestDlJob.id}`) ? '取消中...' : '取消当前离线下载任务'}
+            </button>
+          ) : (
+            <button className="btn btn-primary" style={{ width: '100%' }} type="submit" disabled={isPending('job:download')}>
+              {isPending('job:download') ? '提交中...' : '开始云端离线拉取（不走本机流量）'}
+            </button>
+          )}
         </form>
 
         {latestDlJob && (
           <div className="card">
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
               <h3 style={{ margin: 0 }}>最近下载任务</h3>
-              <span className={`badge ${latestDlJob.status === 'succeeded' ? 'badge-green' : latestDlJob.status === 'failed' ? 'badge-red' : 'badge-amber'}`}>
-                {latestDlJob.status}
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span className={`badge ${latestDlJob.status === 'succeeded' ? 'badge-green' : latestDlJob.status === 'failed' ? 'badge-red' : latestDlJob.status === 'canceled' ? '' : 'badge-amber'}`}>
+                  {latestDlJob.status}
+                </span>
+                {dlRunning && (
+                  <button
+                    className="btn btn-sm btn-danger"
+                    disabled={isPending(`job:cancel:${latestDlJob.id}`)}
+                    onClick={() => onCancelJob(latestDlJob.id)}
+                  >
+                    {isPending(`job:cancel:${latestDlJob.id}`) ? '取消中...' : '取消'}
+                  </button>
+                )}
+              </div>
             </div>
             <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 8 }}>{latestDlJob.summary}</div>
             {latestDlJob.error && <div className="err-text" style={{ marginBottom: 8 }}>{latestDlJob.error}</div>}

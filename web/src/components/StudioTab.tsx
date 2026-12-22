@@ -10,7 +10,10 @@ export default function StudioTab({
   jobs,
   activeJob,
   setSelectedJobId,
+  onCancelJob,
+  isPending,
 }) {
+  const runningGenJob = jobs.find((j) => j.type === 'generate' && j.status === 'running')
   return (
     <div className="grid-2">
       <form className="card" onSubmit={onGenerate}>
@@ -90,9 +93,21 @@ export default function StudioTab({
           </div>
         </div>
 
-        <button className="btn btn-primary" style={{ width: '100%' }} type="submit">
-          开始生成（走 {gen.account} · {gen.hardware}）
-        </button>
+        {runningGenJob ? (
+          <button
+            className="btn btn-danger"
+            style={{ width: '100%' }}
+            type="button"
+            disabled={isPending(`job:cancel:${runningGenJob.id}`)}
+            onClick={() => onCancelJob(runningGenJob.id)}
+          >
+            {isPending(`job:cancel:${runningGenJob.id}`) ? '取消中...' : '取消当前生成任务'}
+          </button>
+        ) : (
+          <button className="btn btn-primary" style={{ width: '100%' }} type="submit" disabled={isPending('job:generate')}>
+            {isPending('job:generate') ? '提交中...' : `开始生成（走 ${gen.account} · ${gen.hardware}）`}
+          </button>
+        )}
       </form>
 
       <div className="card">
@@ -114,12 +129,22 @@ export default function StudioTab({
 
         {activeJob ? (
           <>
-            <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-              <span className={`badge ${activeJob.status === 'succeeded' ? 'badge-green' : activeJob.status === 'failed' ? 'badge-red' : 'badge-amber'}`}>
+            <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <span className={`badge ${activeJob.status === 'succeeded' ? 'badge-green' : activeJob.status === 'failed' ? 'badge-red' : activeJob.status === 'canceled' ? '' : 'badge-amber'}`}>
                 {activeJob.status}
               </span>
               <span className="badge">{activeJob.account} / {activeJob.hardware}</span>
               {activeJob.output_path && <span className="badge badge-green">{activeJob.output_path}</span>}
+              {activeJob.status === 'running' && (
+                <button
+                  className="btn btn-sm btn-danger"
+                  style={{ marginLeft: 'auto' }}
+                  disabled={isPending(`job:cancel:${activeJob.id}`)}
+                  onClick={() => onCancelJob(activeJob.id)}
+                >
+                  {isPending(`job:cancel:${activeJob.id}`) ? '取消中...' : '取消任务'}
+                </button>
+              )}
             </div>
             {activeJob.error && <div className="err-text" style={{ marginBottom: 8 }}>{activeJob.error}</div>}
             <div className="log-box">{activeJob.logs || '等待日志输出...'}</div>

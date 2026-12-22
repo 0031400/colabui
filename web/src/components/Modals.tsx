@@ -37,6 +37,7 @@ export default function Modals({
   onCompleteOAuth,
   lightbox,
   setLightbox,
+  isPending,
 }) {
   return (
     <>
@@ -53,8 +54,10 @@ export default function Modals({
             </div>
             {modelOpErr && <div className="err-text">{modelOpErr}</div>}
             <div className="row" style={{ marginTop: 14 }}>
-              <button type="button" className="btn" onClick={() => setRenameTarget(null)}>取消</button>
-              <button type="submit" className="btn btn-primary">确认重命名</button>
+              <button type="button" className="btn" disabled={isPending('modal:rename')} onClick={() => setRenameTarget(null)}>取消</button>
+              <button type="submit" className="btn btn-primary" disabled={isPending('modal:rename')}>
+                {isPending('modal:rename') ? '重命名中...' : '确认重命名'}
+              </button>
             </div>
           </form>
         </div>
@@ -77,8 +80,10 @@ export default function Modals({
             </div>
             {modelOpErr && <div className="err-text">{modelOpErr}</div>}
             <div className="row" style={{ marginTop: 14 }}>
-              <button type="button" className="btn" onClick={() => setMoveTarget(null)}>取消</button>
-              <button type="submit" className="btn btn-primary">确认移动</button>
+              <button type="button" className="btn" disabled={isPending('modal:move')} onClick={() => setMoveTarget(null)}>取消</button>
+              <button type="submit" className="btn btn-primary" disabled={isPending('modal:move')}>
+                {isPending('modal:move') ? '移动中...' : '确认移动'}
+              </button>
             </div>
           </form>
         </div>
@@ -101,8 +106,10 @@ export default function Modals({
             </div>
             {cfgMsg && <div className={cfgMsg.includes('成功') ? 'ok-text' : 'err-text'}>{cfgMsg}</div>}
             <div className="row" style={{ marginTop: 14 }}>
-              <button type="button" className="btn" onClick={() => setCfgModal(false)}>取消</button>
-              <button type="submit" className="btn btn-primary">保存配置</button>
+              <button type="button" className="btn" disabled={isPending('modal:cfg')} onClick={() => setCfgModal(false)}>取消</button>
+              <button type="submit" className="btn btn-primary" disabled={isPending('modal:cfg')}>
+                {isPending('modal:cfg') ? '保存中...' : '保存配置'}
+              </button>
             </div>
           </form>
         </div>
@@ -122,8 +129,10 @@ export default function Modals({
             </div>
             {pwMsg && <div className={pwMsg.includes('成功') ? 'ok-text' : 'err-text'}>{pwMsg}</div>}
             <div className="row" style={{ marginTop: 14 }}>
-              <button type="button" className="btn" onClick={() => setPwModal(false)}>取消</button>
-              <button type="submit" className="btn btn-primary">保存新密码</button>
+              <button type="button" className="btn" disabled={isPending('modal:pw')} onClick={() => setPwModal(false)}>取消</button>
+              <button type="submit" className="btn btn-primary" disabled={isPending('modal:pw')}>
+                {isPending('modal:pw') ? '保存中...' : '保存新密码'}
+              </button>
             </div>
           </form>
         </div>
@@ -137,8 +146,13 @@ export default function Modals({
               <label>账号别名（如 acc3）</label>
               <input value={oauthAcc} onChange={(e) => setOauthAcc(e.target.value)} />
             </div>
-            <button className="btn btn-primary" style={{ width: '100%', marginBottom: 12 }} onClick={onStartOAuth}>
-              1. 获取 Google OAuth 授权链接
+            <button
+              className="btn btn-primary"
+              style={{ width: '100%', marginBottom: 12 }}
+              disabled={isPending('oauth:start')}
+              onClick={onStartOAuth}
+            >
+              {isPending('oauth:start') ? '获取中...' : '1. 获取 Google OAuth 授权链接'}
             </button>
             {oauthUrl && (
               <div className="field">
@@ -154,8 +168,14 @@ export default function Modals({
             </div>
             {oauthMsg && <div className={oauthMsg.includes('成功') ? 'ok-text' : 'err-text'}>{oauthMsg}</div>}
             <div className="row" style={{ marginTop: 14 }}>
-              <button className="btn" onClick={() => setOauthModal(false)}>关闭</button>
-              <button className="btn btn-primary" onClick={onCompleteOAuth} disabled={!oauthCode}>完成登录</button>
+              <button className="btn" disabled={isPending('oauth:complete')} onClick={() => setOauthModal(false)}>关闭</button>
+              <button
+                className="btn btn-primary"
+                onClick={onCompleteOAuth}
+                disabled={!oauthCode || isPending('oauth:complete')}
+              >
+                {isPending('oauth:complete') ? '校验中...' : '完成登录'}
+              </button>
             </div>
           </div>
         </div>

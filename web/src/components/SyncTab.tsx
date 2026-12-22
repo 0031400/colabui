@@ -21,6 +21,7 @@ export default function SyncTab({
   syncTasks,
   onCancelSyncTask,
   onClearSyncTasks,
+  isPending,
 }) {
   const [driveWorkflows, setDriveWorkflows] = useState([])
   const [driveWfLoading, setDriveWfLoading] = useState(false)
@@ -157,12 +158,18 @@ export default function SyncTab({
             <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
               <button
                 className="btn btn-sm btn-primary"
-                disabled={!syncSessionKey || checkedList.length === 0}
-                onClick={() => onEnqueueSync(checkedList)}
+                disabled={!syncSessionKey || checkedList.length === 0 || isPending('sync:enqueue_batch')}
+                onClick={() => onEnqueueSync(checkedList, 'sync:enqueue_batch')}
               >
-                同步选中项 ({checkedList.length}) →
+                {isPending('sync:enqueue_batch') ? '提交中...' : `同步选中项 (${checkedList.length}) →`}
               </button>
-              <button className="btn btn-sm" onClick={refreshModelsAndQuota}>刷新</button>
+              <button
+                className="btn btn-sm"
+                disabled={isPending('refresh:models')}
+                onClick={refreshModelsAndQuota}
+              >
+                {isPending('refresh:models') ? '刷新中...' : '刷新'}
+              </button>
             </div>
           </div>
 
@@ -173,6 +180,16 @@ export default function SyncTab({
           ) : (
             leftModels.map((m) => {
               const already = rightSet.has(`${m.category}/${m.name}`)
+              const enqueueKey = `sync:enqueue:${m.id}`
+              const activePull = syncTasks.find(
+                (t) =>
+                  (t.status === 'pending' || t.status === 'running') &&
+                  t.direction !== 'push' &&
+                  t.session_key === syncSessionKey &&
+                  t.category === m.category &&
+                  t.filename === m.name
+              )
+              const cancelPullKey = activePull ? `sync:cancel:${activePull.id}` : ''
               return (
                 <div className="file-row" key={m.id}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
@@ -194,13 +211,23 @@ export default function SyncTab({
                     </div>
                   </div>
                   <div className="file-actions">
-                    <button
-                      className="btn btn-sm btn-primary"
-                      disabled={!syncSessionKey}
-                      onClick={() => onEnqueueSync([m])}
-                    >
-                      同步 →
-                    </button>
+                    {activePull ? (
+                      <button
+                        className="btn btn-sm btn-danger"
+                        disabled={isPending(cancelPullKey)}
+                        onClick={() => onCancelSyncTask(activePull.id)}
+                      >
+                        {isPending(cancelPullKey) ? '取消中...' : '取消同步'}
+                      </button>
+                    ) : (
+                      <button
+                        className="btn btn-sm btn-primary"
+                        disabled={!syncSessionKey || isPending(enqueueKey)}
+                        onClick={() => onEnqueueSync([m], enqueueKey)}
+                      >
+                        {isPending(enqueueKey) ? '提交中...' : '同步 →'}
+                      </button>
+                    )}
                   </div>
                 </div>
               )
@@ -228,10 +255,10 @@ export default function SyncTab({
               {unarchivedLocalModels.length > 0 && (
                 <button
                   className="btn btn-sm btn-primary"
-                  disabled={!syncSessionKey}
-                  onClick={() => onPushSessionModels(unarchivedLocalModels)}
+                  disabled={!syncSessionKey || isPending('sync:push_batch')}
+                  onClick={() => onPushSessionModels(unarchivedLocalModels, 'sync:push_batch')}
                 >
-                  ← 推送未入库 ({unarchivedLocalModels.length})
+                  {isPending('sync:push_batch') ? '提交中...' : `← 推送未入库 (${unarchivedLocalModels.length})`}
                 </button>
               )}
               <button
@@ -239,7 +266,7 @@ export default function SyncTab({
                 disabled={!syncSessionKey || sessionModelsLoading}
                 onClick={() => loadSessionModels(syncSessionKey)}
               >
-                刷新
+                {sessionModelsLoading ? '刷新中...' : '刷新'}
               </button>
             </div>
           </div>
@@ -261,6 +288,17 @@ export default function SyncTab({
           ) : (
             rightModels.map((m) => {
               const inDrive = leftSet.has(`${m.category}/${m.name}`)
+              const pushKey = `sync:push:${m.category}/${m.name}`
+              const delKey = `sync:del:${m.category}/${m.name}`
+              const activePush = syncTasks.find(
+                (t) =>
+                  (t.status === 'pending' || t.status === 'running') &&
+                  t.direction === 'push' &&
+                  t.session_key === syncSessionKey &&
+                  t.category === m.category &&
+                  t.filename === m.name
+              )
+              const cancelPushKey = activePush ? `sync:cancel:${activePush.id}` : ''
               return (
                 <div className="file-row" key={`${m.category}/${m.name}`}>
                   <div className="file-info">
@@ -274,14 +312,29 @@ export default function SyncTab({
                     </div>
                   </div>
                   <div className="file-actions" style={{ display: 'flex', gap: 6 }}>
+                    {activePush ? (
+                      <button
+                        className="btn btn-sm btn-danger"
+                        disabled={isPending(cancelPushKey)}
+                        onClick={() => onCancelSyncTask(activePush.id)}
+                      >
+                        {isPending(cancelPushKey) ? '取消中...' : '取消推送'}
+                      </button>
+                    ) : (
+                      <button
+                        className="btn btn-sm btn-primary"
+                        disabled={isPending(pushKey) || isPending(delKey)}
+                        onClick={() => onPushSessionModels([m], pushKey)}
+                      >
+                        {isPending(pushKey) ? '提交中...' : '← 推送到主盘'}
+                      </button>
+                    )}
                     <button
-                      className="btn btn-sm btn-primary"
-                      onClick={() => onPushSessionModels([m])}
+                      className="btn btn-sm btn-danger"
+                      disabled={isPending(delKey) || !!activePush}
+                      onClick={() => onDeleteSessionModel(m.category, m.name)}
                     >
-                      ← 推送到主盘
-                    </button>
-                    <button className="btn btn-sm btn-danger" onClick={() => onDeleteSessionModel(m.category, m.name)}>
-                      删除
+                      {isPending(delKey) ? '删除中...' : '删除'}
                     </button>
                   </div>
                 </div>
@@ -294,8 +347,13 @@ export default function SyncTab({
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
           <h2 style={{ margin: 0 }}>同步任务队列 ({syncTasks.length})</h2>
-          <button className="btn btn-sm" style={{ flex: '0 0 auto' }} onClick={onClearSyncTasks}>
-            清理已结束任务
+          <button
+            className="btn btn-sm"
+            style={{ flex: '0 0 auto' }}
+            disabled={isPending('sync:clear')}
+            onClick={onClearSyncTasks}
+          >
+            {isPending('sync:clear') ? '清理中...' : '清理已结束任务'}
           </button>
         </div>
         {syncTasks.length === 0 ? (
@@ -324,8 +382,12 @@ export default function SyncTab({
                         {` · ${(t.percent || 0).toFixed(1)}%`}
                       </span>
                       {(t.status === 'pending' || t.status === 'running') && (
-                        <button className="btn btn-sm btn-danger" onClick={() => onCancelSyncTask(t.id)}>
-                          取消
+                        <button
+                          className="btn btn-sm btn-danger"
+                          disabled={isPending(`sync:cancel:${t.id}`)}
+                          onClick={() => onCancelSyncTask(t.id)}
+                        >
+                          {isPending(`sync:cancel:${t.id}`) ? '取消中...' : '取消'}
                         </button>
                       )}
                     </div>
@@ -358,10 +420,10 @@ export default function SyncTab({
                 disabled={!syncSessionKey || !!wfBusy || driveWorkflows.length === 0}
                 onClick={() => onPullWorkflows(null, true)}
               >
-                拉取全部 →
+                {wfBusy ? '处理中...' : '拉取全部 →'}
               </button>
               <button className="btn btn-sm" disabled={driveWfLoading} onClick={loadDriveWorkflows}>
-                刷新
+                {driveWfLoading ? '刷新中...' : '刷新'}
               </button>
             </div>
           </div>
@@ -395,7 +457,7 @@ export default function SyncTab({
                       disabled={!syncSessionKey || !!wfBusy}
                       onClick={() => onPullWorkflows([f.rel_path], true)}
                     >
-                      拉取 →
+                      {wfBusy ? '处理中...' : '拉取 →'}
                     </button>
                   </div>
                 </div>
@@ -413,14 +475,14 @@ export default function SyncTab({
                 disabled={!syncSessionKey || !!wfBusy || sessionWorkflows.length === 0}
                 onClick={() => onArchiveWorkflows(null)}
               >
-                ← 全部存档到主盘
+                {wfBusy ? '处理中...' : '← 全部存档到主盘'}
               </button>
               <button
                 className="btn btn-sm"
                 disabled={!syncSessionKey || sessionWfLoading}
                 onClick={() => loadSessionWorkflows(syncSessionKey)}
               >
-                刷新
+                {sessionWfLoading ? '刷新中...' : '刷新'}
               </button>
             </div>
           </div>
@@ -455,7 +517,7 @@ export default function SyncTab({
                       disabled={!!wfBusy}
                       onClick={() => onArchiveWorkflows([f.rel_path])}
                     >
-                      ← 存档到主盘
+                      {wfBusy ? '处理中...' : '← 存档到主盘'}
                     </button>
                   </div>
                 </div>
