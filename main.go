@@ -39,6 +39,24 @@ func main() {
 	if err != nil {
 		log.Fatalf("init auth: %v", err)
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "set-admin-password" {
+		var newPass string
+		if len(os.Args) >= 3 {
+			newPass = os.Args[2]
+		} else {
+			fmt.Print("请输入新的 admin 密码（至少 8 位）: ")
+			var buf [256]byte
+			n, _ := os.Stdin.Read(buf[:])
+			newPass = strings.TrimSpace(string(buf[:n]))
+		}
+		if err := auth.ForceSetPassword(newPass); err != nil {
+			fmt.Fprintf(os.Stderr, "设置失败: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("已更新 admin (%s) 密码，写入 %s/config.json\n", auth.Config().Username, baseDir)
+		return
+	}
+
 	if initPass != "" {
 		fmt.Printf("\n========================================\n")
 		fmt.Printf("ColabUI 首次初始化完成！\n")

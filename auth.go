@@ -151,6 +151,22 @@ func (a *AuthManager) SetPublicURL(raw string) error {
 	return a.saveLocked()
 }
 
+// ForceSetPassword sets the local admin password without requiring the old password (used by CLI).
+func (a *AuthManager) ForceSetPassword(newPass string) error {
+	newPass = strings.TrimSpace(newPass)
+	if len(newPass) < 8 {
+		return errors.New("密码长度至少为 8 位")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	hash, err := hashPassword(newPass, a.cfg.PasswordSalt)
+	if err != nil {
+		return err
+	}
+	a.cfg.PasswordHash = hash
+	return a.saveLocked()
+}
+
 func (a *AuthManager) ChangePassword(oldPass, newPass string) error {
 	if len(newPass) < 8 {
 		return errors.New("新密码长度至少需要 8 位")
