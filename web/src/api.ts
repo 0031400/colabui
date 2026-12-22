@@ -1,4 +1,6 @@
-export const MODEL_CATEGORIES = [
+import type { ModelCategory } from './types'
+
+export const MODEL_CATEGORIES: ModelCategory[] = [
   'checkpoints',
   'diffusion_models',
   'text_encoders',
@@ -10,7 +12,7 @@ export const MODEL_CATEGORIES = [
   'embeddings',
 ]
 
-export async function api(path, opts = {}) {
+export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
   const res = await fetch(path, {
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
@@ -18,10 +20,10 @@ export async function api(path, opts = {}) {
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
-  return data
+  return data as T
 }
 
-export function fmtBytes(b) {
+export function fmtBytes(b?: number | null): string {
   if (!b) return '0 B'
   const u = ['B', 'KB', 'MB', 'GB', 'TB']
   let i = 0
@@ -33,7 +35,7 @@ export function fmtBytes(b) {
   return `${v.toFixed(i >= 2 ? 2 : 0)} ${u[i]}`
 }
 
-export function fmtTime(iso) {
+export function fmtTime(iso?: string | null): string {
   if (!iso) return ''
   try {
     return new Date(iso).toLocaleString('zh-CN', { hour12: false })
@@ -42,7 +44,7 @@ export function fmtTime(iso) {
   }
 }
 
-export function inferFilenameFromUrl(raw) {
+export function inferFilenameFromUrl(raw: string): string {
   try {
     const u = new URL(raw.trim())
     const seg = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '')

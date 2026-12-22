@@ -330,7 +330,7 @@ export default function SyncTab({
                       )}
                     </div>
                   </div>
-                  <div style={{ height: 6, background: 'rgba(255,255,255,0.08)', borderRadius: 4, overflow: 'hidden' }}>
+                  <div style={{ height: 6, background: 'var(--track-bg)', borderRadius: 4, overflow: 'hidden' }}>
                     <div
                       style={{
                         width: `${Math.min(100, Math.max(0, t.percent || 0))}%`,

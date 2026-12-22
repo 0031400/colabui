@@ -13,11 +13,18 @@ export default function App() {
   const [loginErr, setLoginErr] = useState('')
 
   const [tab, setTab] = useState('models')
-  const [accounts, setAccounts] = useState([])
-  const [quota, setQuota] = useState(null)
-  const [models, setModels] = useState({})
-  const [outputs, setOutputs] = useState([])
-  const [jobs, setJobs] = useState([])
+  const [theme, setTheme] = useState(() => localStorage.getItem('colabui_theme') || 'light')
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('colabui_theme', theme)
+  }, [theme])
+  const [accounts, setAccounts] = useState<any[]>([])
+  const [quota, setQuota] = useState<any>(null)
+  const [models, setModels] = useState<Record<string, any[]>>({})
+  const [outputs, setOutputs] = useState<any[]>([])
+  const [jobs, setJobs] = useState<any[]>([])
   const [publicUrl, setPublicUrl] = useState('')
   const [selectedJobId, setSelectedJobId] = useState('')
   const [busyMsg, setBusyMsg] = useState('')
@@ -746,63 +753,148 @@ export default function App() {
     return true
   })
   const totalModelBytes = allModels.reduce((s, m) => s + (m.size_bytes || 0), 0)
+  const activeSyncCount = syncTasks.filter((t) => t.status === 'running' || t.status === 'pending').length
+  const quotaPct = quota && quota.limit_bytes > 0 ? Math.min(100, (quota.used_bytes * 100) / quota.limit_bytes) : 0
+  const tabMeta = {
+    models: { title: 'Drive 模型仓', subtitle: `${allModels.length} 个模型 · ${fmtBytes(totalModelBytes)}` },
+    sync: { title: '模型与工作流同步', subtitle: '双向同步模型与 ComfyUI 工作流' },
+    accounts: { title: '账号与 Colab 会话', subtitle: `${accounts.length} 个账号` },
+    studio: { title: '文生图与任务', subtitle: `${jobs.length} 条任务记录` },
+    gallery: { title: '成品图库', subtitle: `${outputs.length} 个归档文件` },
+  }[tab] || { title: 'ColabUI Studio', subtitle: '' }
+
+  const switchTab = (next) => {
+    setTab(next)
+    setSidebarOpen(false)
+    if (next === 'sync') {
+      loadSyncTasks()
+      if (syncSessionKey) loadSessionModels(syncSessionKey)
+    }
+  }
 
   return (
-    <div>
-      <header className="topbar">
-        <div className="brand">
-          <span>ColabUI Studio</span>
-          {quota && (
-            <span
-              className="badge badge-green"
-              style={{ cursor: 'pointer' }}
-              title="点击单独刷新 Drive 主仓配额"
-              onClick={refreshQuotaOnly}
-            >
-              Drive 主仓: {fmtBytes(quota.used_bytes)} / {fmtBytes(quota.limit_bytes)} ↻
-            </span>
-          )}
-          {busyMsg && <span className="badge badge-amber">{busyMsg}</span>}
+    <div className="app-shell">
+      <div className={`sidebar-overlay ${sidebarOpen ? 'open' : ''}`} onClick={() => setSidebarOpen(false)} />
+
+      <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
+        <div className="sidebar-head">
+          <div className="brand-mark">
+            <span className="brand-dot">C</span>
+            <span>ColabUI</span>
+          </div>
+          <button
+            className="foot-btn"
+            style={{ padding: '5px 8px' }}
+            title={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          >
+            {theme === 'dark' ? '☀️' : '🌙'}
+          </button>
         </div>
-        <div className="row" style={{ flex: '0 0 auto', gap: 8 }}>
+
+        <nav className="sidebar-nav">
+          <button className={`nav-item ${tab === 'models' ? 'active' : ''}`} onClick={() => switchTab('models')}>
+            <span className="nav-item-left">
+              <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /></svg>
+              <span>Drive 模型仓</span>
+            </span>
+            <span className="nav-count">{allModels.length}</span>
+          </button>
+
+          <button className={`nav-item ${tab === 'sync' ? 'active' : ''}`} onClick={() => switchTab('sync')}>
+            <span className="nav-item-left">
+              <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M17 2l4 4-4 4" /><path d="M3 11v-1a4 4 0 0 1 4-4h14" /><path d="M7 22l-4-4 4-4" /><path d="M21 13v1a4 4 0 0 1-4 4H3" /></svg>
+              <span>模型与工作流同步</span>
+            </span>
+            {activeSyncCount > 0 && <span className="badge badge-amber">{activeSyncCount}</span>}
+          </button>
+
+          <button className={`nav-item ${tab === 'accounts' ? 'active' : ''}`} onClick={() => switchTab('accounts')}>
+            <span className="nav-item-left">
+              <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
+              <span>账号与会话</span>
+            </span>
+            <span className="nav-count">{accounts.length}</span>
+          </button>
+
+          <button className={`nav-item ${tab === 'studio' ? 'active' : ''}`} onClick={() => switchTab('studio')}>
+            <span className="nav-item-left">
+              <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z" /></svg>
+              <span>文生图 / 任务</span>
+            </span>
+          </button>
+
+          <button className={`nav-item ${tab === 'gallery' ? 'active' : ''}`} onClick={() => switchTab('gallery')}>
+            <span className="nav-item-left">
+              <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="M21 15l-5-5L5 21" /></svg>
+              <span>成品图库</span>
+            </span>
+            <span className="nav-count">{outputs.length}</span>
+          </button>
+        </nav>
+
+        <div className="sidebar-foot">
+          {quota && (
+            <div className="quota-box" title="点击刷新 Drive 主仓配额" onClick={refreshQuotaOnly}>
+              <div className="quota-row">
+                <span>Drive 主仓</span>
+                <span>{fmtBytes(quota.used_bytes)} / {fmtBytes(quota.limit_bytes)}</span>
+              </div>
+              <div className="quota-bar">
+                <div className="quota-fill" style={{ width: `${Math.max(2, quotaPct)}%` }} />
+              </div>
+            </div>
+          )}
+
           <select
-            style={{ width: 130, padding: '6px 10px' }}
+            style={{ padding: '7px 10px', fontSize: 13 }}
             value={auth.activeAccount}
             onChange={(e) => onSwitchAccount(e.target.value)}
             title="当前算力账号"
           >
             {accounts.map((a) => (
               <option key={a.name} value={a.name}>
-                {a.name} ({a.sessions?.length || 0} 活跃)
+                {a.name} · {a.sessions?.length || 0} 活跃会话
               </option>
             ))}
           </select>
-          <button
-            className="btn btn-sm"
-            onClick={() => {
-              setCfgPublicUrl(publicUrl || window.location.origin)
-              setCfgMsg('')
-              setCfgModal(true)
-            }}
-          >
-            转发设置
+
+          <div className="foot-actions">
+            <button
+              className="foot-btn"
+              onClick={() => {
+                setCfgPublicUrl(publicUrl || window.location.origin)
+                setCfgMsg('')
+                setCfgModal(true)
+              }}
+            >
+              转发设置
+            </button>
+            <button className="foot-btn" onClick={() => { setPwMsg(''); setPwModal(true) }}>
+              修改密码
+            </button>
+          </div>
+          <button className="foot-btn foot-btn-danger" style={{ width: '100%' }} onClick={onLogout}>
+            退出登录
           </button>
-          <button className="btn btn-sm" onClick={() => { setPwMsg(''); setPwModal(true) }}>改密码</button>
-          <button className="btn btn-sm btn-danger" onClick={onLogout}>退出</button>
         </div>
-      </header>
+      </aside>
 
-      <nav className="tabs">
-        <button className={`tab ${tab === 'models' ? 'active' : ''}`} onClick={() => setTab('models')}>Drive 模型仓 ({allModels.length})</button>
-        <button className={`tab ${tab === 'sync' ? 'active' : ''}`} onClick={() => { setTab('sync'); loadSyncTasks(); if (syncSessionKey) loadSessionModels(syncSessionKey) }}>
-          模型同步{syncTasks.some((t) => t.status === 'running' || t.status === 'pending') ? ` (${syncTasks.filter((t) => t.status === 'running' || t.status === 'pending').length})` : ''}
-        </button>
-        <button className={`tab ${tab === 'accounts' ? 'active' : ''}`} onClick={() => setTab('accounts')}>账号列表 ({accounts.length})</button>
-        <button className={`tab ${tab === 'studio' ? 'active' : ''}`} onClick={() => setTab('studio')}>文生图 / 任务</button>
-        <button className={`tab ${tab === 'gallery' ? 'active' : ''}`} onClick={() => setTab('gallery')}>成品图库 ({outputs.length})</button>
-      </nav>
+      <div className="main-area">
+        <header className="main-header">
+          <div className="main-title">
+            <button className="menu-btn" onClick={() => setSidebarOpen((o) => !o)} aria-label="菜单">
+              ☰
+            </button>
+            <span>{tabMeta.title}</span>
+            {tabMeta.subtitle && (
+              <span style={{ fontSize: 12.5, fontWeight: 400, color: 'var(--muted)' }}>{tabMeta.subtitle}</span>
+            )}
+          </div>
+          {busyMsg && <span className="badge badge-amber">{busyMsg}</span>}
+        </header>
 
-      <main className="container">
+        <main className="container">
         {tab === 'models' && (
           <ModelsTab
             models={models}
@@ -892,7 +984,8 @@ export default function App() {
             onSelectLightbox={setLightbox}
           />
         )}
-      </main>
+        </main>
+      </div>
 
       <Modals
         renameTarget={renameTarget}

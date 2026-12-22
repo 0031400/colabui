@@ -78,7 +78,7 @@ export default function AccountsTab({
                   alignItems: 'center',
                   flexWrap: 'wrap',
                   padding: '10px 12px',
-                  background: 'rgba(255,255,255,0.03)',
+                  background: 'var(--panel-2)',
                   borderRadius: 8,
                   marginBottom: 12,
                 }}
