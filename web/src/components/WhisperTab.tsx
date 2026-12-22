@@ -205,13 +205,15 @@ export default function WhisperTab({
     setSetupBusyKey(key)
     setMsg('')
     try {
-      await api(`/api/whisper/session/${encodeURIComponent(account)}/${encodeURIComponent(sid)}/setup`, {
-        method: 'POST',
-        body: JSON.stringify({ install_deps: installDeps, model: targetModel.trim() }),
-      })
-      setMsg(`已下发安装任务到 ${key}，可在「任务列表」查看实时进度`)
+      const res = await api<{ ok: boolean; dedup?: boolean }>(
+        `/api/whisper/session/${encodeURIComponent(account)}/${encodeURIComponent(sid)}/setup`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ install_deps: installDeps, model: targetModel.trim() }),
+        },
+      )
+      setMsg(res.dedup ? `${key} 正在安装中，请在会话日志「Whisper」查看进度` : `已下发安装指令到 ${key}，可在会话日志「Whisper」标签查看进度`)
       await refresh()
-      onSwitchSection?.('tasks')
     } catch (err: any) {
       setMsg(`操作失败：${err.message}`)
     } finally {
@@ -296,6 +298,25 @@ export default function WhisperTab({
   async function handleCancel(id: string) {
     try {
       await api(`/api/whisper/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
+      setMsg('已取消任务')
+      await refresh()
+    } catch (err: any) {
+      alert(err.message)
+    }
+  }
+
+  async function handleDeleteTask(id: string) {
+    try {
+      await api(`/api/whisper/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      await refresh()
+    } catch (err: any) {
+      alert(err.message)
+    }
+  }
+
+  async function handleClearFinishedTasks() {
+    try {
+      await api('/api/whisper/tasks/clear-finished', { method: 'POST' })
       await refresh()
     } catch (err: any) {
       alert(err.message)
@@ -507,10 +528,17 @@ export default function WhisperTab({
           <div className="card">
             <div className="flex-between" style={{ marginBottom: 12 }}>
               <h3 style={{ margin: 0 }}>执行任务</h3>
-              <span className="hint">{tasks.length} 条</span>
+              <div className="toolbar" style={{ alignItems: 'center' }}>
+                <span className="hint">{tasks.length} 条</span>
+                {tasks.some((t) => t.status === 'completed' || t.status === 'failed' || t.status === 'canceled') && (
+                  <button className="btn btn-sm btn-ghost" onClick={handleClearFinishedTasks}>
+                    清空已结束
+                  </button>
+                )}
+              </div>
             </div>
             {tasks.length === 0 ? (
-              <div className="hint">暂无任务，可前往左侧「新建任务」或「环境配置」发起。</div>
+              <div className="hint">暂无任务，可前往左侧「新建任务」发起。</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {tasks.map((t) => (
@@ -541,6 +569,11 @@ export default function WhisperTab({
                         {(t.status === 'running' || t.status === 'queued') && (
                           <button className="btn btn-sm btn-danger" onClick={() => handleCancel(t.id)}>
                             取消
+                          </button>
+                        )}
+                        {(t.status === 'completed' || t.status === 'failed' || t.status === 'canceled') && (
+                          <button className="btn btn-sm btn-ghost" onClick={() => handleDeleteTask(t.id)}>
+                            删除
                           </button>
                         )}
                         {t.status === 'completed' && t.source_type !== 'setup' && (

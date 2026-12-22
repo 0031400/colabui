@@ -78,9 +78,10 @@ type WhisperManager struct {
 	db            *DBStore
 	userAccounts  *UserAccountHandler
 
-	mu      sync.RWMutex
-	tasks   map[string]*WhisperTask
-	cancels map[string]context.CancelFunc
+	mu            sync.RWMutex
+	tasks         map[string]*WhisperTask
+	cancels       map[string]context.CancelFunc
+	setupInFlight map[string]bool
 }
 
 func NewWhisperManager(baseDir string, tunnels *TunnelManager, auth *AuthManager) *WhisperManager {
@@ -98,8 +99,9 @@ func NewWhisperManager(baseDir string, tunnels *TunnelManager, auth *AuthManager
 		biliCookiePath: filepath.Join(dataDir, "bilibili_cookies.txt"),
 		tunnels:        tunnels,
 		auth:          auth,
-		tasks:         make(map[string]*WhisperTask),
-		cancels:       make(map[string]context.CancelFunc),
+		tasks:          make(map[string]*WhisperTask),
+		cancels:        make(map[string]context.CancelFunc),
+		setupInFlight:  make(map[string]bool),
 	}
 	wm.loadTasks()
 	return wm
@@ -216,6 +218,9 @@ func (wm *WhisperManager) ListTasksForUser(uid int64) []*WhisperTask {
 	defer wm.mu.RUnlock()
 	out := make([]*WhisperTask, 0, len(wm.tasks))
 	for _, t := range wm.tasks {
+		if t.SourceType == "setup" {
+			continue
+		}
 		if uid > 0 && t.UserID != uid {
 			continue
 		}
@@ -474,6 +479,150 @@ func (wm *WhisperManager) CancelTask(id string) error {
 		cancel()
 	}
 	return nil
+}
+
+func isWhisperTaskFinished(status string) bool {
+	return status == "completed" || status == "failed" || status == "canceled"
+}
+
+func (wm *WhisperManager) DeleteTask(id string) error {
+	wm.mu.Lock()
+	t, ok := wm.tasks[id]
+	if !ok {
+		wm.mu.Unlock()
+		return errors.New("任务不存在")
+	}
+	if !isWhisperTaskFinished(t.Status) {
+		wm.mu.Unlock()
+		return errors.New("进行中的任务请先取消")
+	}
+	delete(wm.tasks, id)
+	delete(wm.cancels, id)
+	wm.saveTasksLocked()
+	db := wm.db
+	wm.mu.Unlock()
+
+	if db != nil {
+		go func(taskID string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = db.DeleteTaskSnapshot(ctx, taskID)
+		}(id)
+	}
+	return nil
+}
+
+func (wm *WhisperManager) ClearFinishedTasks(uid int64) int {
+	wm.mu.Lock()
+	removed := 0
+	var removedIDs []string
+	for id, t := range wm.tasks {
+		if uid > 0 && t.UserID != uid {
+			continue
+		}
+		if !isWhisperTaskFinished(t.Status) {
+			continue
+		}
+		delete(wm.tasks, id)
+		delete(wm.cancels, id)
+		removedIDs = append(removedIDs, id)
+		removed++
+	}
+	if removed > 0 {
+		wm.saveTasksLocked()
+	}
+	db := wm.db
+	wm.mu.Unlock()
+
+	if db != nil && len(removedIDs) > 0 {
+		go func(ids []string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			for _, id := range ids {
+				_ = db.DeleteTaskSnapshot(ctx, id)
+			}
+		}(removedIDs)
+	}
+	return removed
+}
+
+func (wm *WhisperManager) runSetupDirect(acc, sid string, installDeps bool, modelName string) bool {
+	key := acc + "/" + sid
+	dedupKey := fmt.Sprintf("%s|%v|%s", key, installDeps, modelName)
+
+	wm.mu.Lock()
+	if wm.setupInFlight[dedupKey] {
+		wm.mu.Unlock()
+		sessionLogs.Append(key, "whisper", "Whisper 环境安装正在进行中，跳过重复下发")
+		return true
+	}
+	wm.setupInFlight[dedupKey] = true
+	wm.mu.Unlock()
+
+	go func() {
+		defer func() {
+			wm.mu.Lock()
+			delete(wm.setupInFlight, dedupKey)
+			wm.mu.Unlock()
+		}()
+
+		cmdID := fmt.Sprintf("ws-%d-%s", time.Now().Unix(), randomHex(3))
+		payload := map[string]any{
+			"action":       "whisper_setup",
+			"task_id":      cmdID,
+			"source_type":  "setup",
+			"source_value": "drive",
+			"model":        modelName,
+			"install_deps": installDeps,
+		}
+		doneCh := make(chan AgentEvent, 1)
+		wm.tunnels.RegisterCmdHandler(cmdID, func(ev AgentEvent) {
+			switch ev.Type {
+			case "log":
+				if strings.TrimSpace(ev.Log) != "" {
+					sessionLogs.Append(key, "whisper", ev.Log)
+				}
+			case "progress":
+				if strings.TrimSpace(ev.Log) != "" {
+					sessionLogs.Append(key, "whisper", ev.Log)
+				}
+			case "done":
+				select {
+				case doneCh <- ev:
+				default:
+				}
+			}
+		})
+		defer wm.tunnels.UnregisterCmdHandler(cmdID)
+
+		if err := wm.tunnels.SendCommand(key, cmdID, payload); err != nil {
+			sessionLogs.Append(key, "whisper", "Whisper 环境安装下发失败: "+err.Error())
+			return
+		}
+		label := "安装 Whisper 环境"
+		if modelName != "" && !installDeps {
+			label = "准备 Whisper 模型 " + modelName
+		} else if modelName != "" {
+			label = "安装 Whisper 环境 + 模型 " + modelName
+		}
+		sessionLogs.Append(key, "whisper", "已下发: "+label)
+
+		select {
+		case ev := <-doneCh:
+			if ev.OK {
+				sessionLogs.Append(key, "whisper", label+" 完成")
+			} else {
+				errMsg := strings.TrimSpace(ev.Error)
+				if errMsg == "" {
+					errMsg = "Agent 执行失败"
+				}
+				sessionLogs.Append(key, "whisper", label+" 失败: "+errMsg)
+			}
+		case <-time.After(45 * time.Minute):
+			sessionLogs.Append(key, "whisper", label+" 超时")
+		}
+	}()
+	return false
 }
 
 func (wm *WhisperManager) SaveResult(id string, title, txt, srt, detectedLang string, duration float64, segments int) error {
@@ -886,6 +1035,31 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
+	mux.HandleFunc("DELETE /api/whisper/tasks/{id}", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if u, ok := wm.auth.CurrentGoogleUser(r); ok {
+			t, exists := wm.GetTask(id)
+			if !exists || t.UserID != u.ID {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权删除该任务"})
+				return
+			}
+		}
+		if err := wm.DeleteTask(id); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/whisper/tasks/clear-finished", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var uid int64
+		if u, ok := wm.auth.CurrentGoogleUser(r); ok {
+			uid = u.ID
+		}
+		n := wm.ClearFinishedTasks(uid)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": n})
+	}))
+
 	mux.HandleFunc("POST /api/whisper/session/{acc}/{sid}/setup", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		acc := strings.TrimSpace(r.PathValue("acc"))
 		sid := strings.TrimSpace(r.PathValue("sid"))
@@ -906,42 +1080,8 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请至少选择安装环境或下载模型"})
 			return
 		}
-		parts := []string{}
-		if req.InstallDeps {
-			parts = append(parts, "安装 Whisper 环境")
-		}
-		if modelName != "" {
-			parts = append(parts, "准备模型 "+modelName)
-		}
-		wm.mu.RLock()
-		for _, existing := range wm.tasks {
-			if existing.SourceType == "setup" && existing.Account == acc && existing.SID == sid &&
-				existing.InstallDeps == req.InstallDeps && existing.Model == modelName &&
-				(existing.Status == "running" || existing.Status == "queued") {
-				cp := *existing
-				wm.mu.RUnlock()
-				sessionLogs.Append(acc+"/"+sid, "whisper", "Whisper 环境安装任务正在进行中，跳过重复下发")
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": &cp, "dedup": true})
-				return
-			}
-		}
-		wm.mu.RUnlock()
-		id := fmt.Sprintf("ws-%d-%s", time.Now().Unix(), randomHex(3))
-		task := &WhisperTask{
-			ID:          id,
-			Title:       strings.Join(parts, " + "),
-			SourceType:  "setup",
-			SourceValue: "drive",
-			Account:     acc,
-			SID:         sid,
-			Model:       modelName,
-			InstallDeps: req.InstallDeps,
-		}
-		if err := wm.CreateTask(task); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": task})
+		dedup := wm.runSetupDirect(acc, sid, req.InstallDeps, modelName)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dedup": dedup})
 	}))
 
 	mux.HandleFunc("GET /api/whisper/transcripts", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
