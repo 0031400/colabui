@@ -19,6 +19,7 @@ export default function AccountsTab({
   onStopSessionTunnel,
   onToggleOutputSync,
   onSyncOutputsNow,
+  onToggleKeepalive,
   onDeleteSession,
 }) {
   const runningComfyJob = jobs.find((j) => j.type === 'comfy_start' && j.status === 'running')
@@ -143,6 +144,14 @@ export default function AccountsTab({
                               {s.telemetry?.synced_outputs > 0 ? ` (${s.telemetry.synced_outputs})` : ''}
                             </span>
                           )}
+                          {!s.orphan && (
+                            <span
+                              className={`badge ${s.keepalive_error ? 'badge-red' : s.keepalive_enabled ? 'badge-green' : ''}`}
+                              title={s.keepalive_error || (s.keepalive_last_at ? `最近保活: ${s.keepalive_last_at}` : '每 4 分钟通过 colab exec 自动保活')}
+                            >
+                              {s.keepalive_enabled ? `保活: 开${s.keepalive_count > 0 ? ` (${s.keepalive_count})` : ''}` : '保活: 关'}
+                            </span>
+                          )}
                         </div>
                         <div className="file-sub">
                           <span>Endpoint: {s.endpoint}</span>
@@ -187,6 +196,14 @@ export default function AccountsTab({
                             onClick={() => onToggleOutputSync(a.name, s.name, s.auto_sync_outputs === false)}
                           >
                             {s.auto_sync_outputs !== false ? '关闭存档' : '开启存档'}
+                          </button>
+                        )}
+                        {!s.orphan && (
+                          <button
+                            className="btn btn-sm"
+                            onClick={() => onToggleKeepalive(a.name, s.name, !s.keepalive_enabled)}
+                          >
+                            {s.keepalive_enabled ? '关闭保活' : '开启保活'}
                           </button>
                         )}
                         {!s.orphan && s.agent_online && (

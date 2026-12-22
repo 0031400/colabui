@@ -673,6 +673,18 @@ export default function App() {
     }
   }
 
+  async function onToggleKeepalive(acc, sid, enabled) {
+    try {
+      await api(`/api/accounts/${encodeURIComponent(acc)}/sessions/${encodeURIComponent(sid)}/keepalive`, {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      })
+      await loadAll(false)
+    } catch (err) {
+      alert(err.message)
+    }
+  }
+
   async function onToggleOutputSync(acc, sid, enabled) {
     try {
       await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/output-sync`, {
@@ -973,6 +985,7 @@ export default function App() {
             onStopSessionTunnel={onStopSessionTunnel}
             onToggleOutputSync={onToggleOutputSync}
             onSyncOutputsNow={onSyncOutputsNow}
+            onToggleKeepalive={onToggleKeepalive}
             onDeleteSession={onDeleteSession}
           />
         )}

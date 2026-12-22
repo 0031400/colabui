@@ -29,6 +29,10 @@ export interface SessionInfo {
   agent_online?: boolean
   proxy_enabled?: boolean
   auto_sync_outputs?: boolean
+  keepalive_enabled?: boolean
+  keepalive_count?: number
+  keepalive_last_at?: string
+  keepalive_error?: string
   proxy_path?: string
   telemetry?: AgentTelemetry
 }

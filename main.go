@@ -52,6 +52,9 @@ func main() {
 	tunnels := NewTunnelManager(baseDir)
 	jobs := NewJobManager(baseDir, colab, drive, tunnels, auth)
 	syncQueue := NewSyncQueueManager(drive, tunnels)
+	keepalive := NewKeepaliveManager(baseDir, 4*time.Minute)
+	keepalive.Start()
+	defer keepalive.Stop()
 
 	// Recover Colab runtime state & warm Drive cache immediately on startup
 	go func() {
@@ -64,6 +67,11 @@ func main() {
 			for _, a := range accs {
 				log.Printf("[recovery] account=%s has_token=%v balance=%q active_sessions=%d",
 					a.Name, a.HasToken, a.Balance, len(a.Sessions))
+				for _, s := range a.Sessions {
+					if !s.Orphan && s.Name != "?" && s.Name != "" {
+						keepalive.Ensure(a.Name, s.Name)
+					}
+				}
 			}
 		}
 		_, _ = drive.Quota(ctx, true)
@@ -90,6 +98,12 @@ func main() {
 				s.TunnelConnected = s.TunnelEnabled && s.AgentOnline
 				s.AutoSyncOutputs = tunnels.IsAutoSyncOutputs(key)
 				s.ProxyPath = fmt.Sprintf("/comfyui/%s/%s/", a.Name, s.Name)
+				keepalive.Ensure(a.Name, s.Name)
+				ka := keepalive.Status(a.Name, s.Name)
+				s.KeepaliveEnabled = ka.Enabled
+				s.KeepaliveCount = ka.Count
+				s.KeepaliveLastAt = ka.LastPingAt
+				s.KeepaliveError = ka.LastError
 			}
 		}
 		for _, tr := range tunnels.ListPublic() {
@@ -105,17 +119,23 @@ func main() {
 				if tr.Telemetry != nil {
 					comfyRun = tr.Telemetry.ComfyRunning
 				}
+				keepalive.Ensure(tr.Account, tr.SID)
+				ka := keepalive.Status(tr.Account, tr.SID)
 				a.Sessions = append(a.Sessions, ColabSession{
-					Name:            tr.SID,
-					Endpoint:        "agent-connected",
-					Hardware:        hw,
-					AgentOnline:     true,
-					ComfyRunning:    comfyRun,
-					TunnelEnabled:   tr.ProxyEnabled,
-					TunnelConnected: tr.ProxyEnabled,
-					AutoSyncOutputs: !tr.AutoSyncOff,
-					ProxyPath:       fmt.Sprintf("/comfyui/%s/%s/", tr.Account, tr.SID),
-					Telemetry:       tr.Telemetry,
+					Name:             tr.SID,
+					Endpoint:         "agent-connected",
+					Hardware:         hw,
+					AgentOnline:      true,
+					ComfyRunning:     comfyRun,
+					TunnelEnabled:    tr.ProxyEnabled,
+					TunnelConnected:  tr.ProxyEnabled,
+					AutoSyncOutputs:  !tr.AutoSyncOff,
+					KeepaliveEnabled: ka.Enabled,
+					KeepaliveCount:   ka.Count,
+					KeepaliveLastAt:  ka.LastPingAt,
+					KeepaliveError:   ka.LastError,
+					ProxyPath:        fmt.Sprintf("/comfyui/%s/%s/", tr.Account, tr.SID),
+					Telemetry:        tr.Telemetry,
 				})
 			}
 		}
@@ -284,6 +304,33 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": ev.Data})
 	}))
 
+	// Per-session Colab shell keepalive controls
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/keepalive", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		acc := r.PathValue("name")
+		sid := r.PathValue("sid")
+		var req struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		st := keepalive.SetEnabled(acc, sid, req.Enabled)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "keepalive": st})
+	}))
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/keepalive/now", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		acc := r.PathValue("name")
+		sid := r.PathValue("sid")
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		st := keepalive.PingNow(ctx, acc, sid)
+		if st.LastError != "" {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": st.LastError, "keepalive": st})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "keepalive": st})
+	}))
+
 	// Tunnel management routes (authenticated by admin session cookie)
 	mux.HandleFunc("GET /api/tunnels", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -355,12 +402,14 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": strings.TrimSpace(out)})
 			return
 		}
+		keepalive.Ensure(name, sid)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sid": sid, "output": out})
 	}))
 
 	mux.HandleFunc("POST /api/accounts/{name}/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		tunnels.RemoveAccountTunnels(name)
+		keepalive.RemoveAccount(name)
 		out, err := colab.StopAllSessions(r.Context(), name)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -386,6 +435,7 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
 			return
 		}
+		keepalive.Ensure(name, sid)
 		// Auto-bootstrap Go colab-agent in background so session comes online quickly
 		fallbackURL := ""
 		if r.Host != "" {
@@ -413,6 +463,7 @@ func main() {
 			target = sid
 		}
 		tunnels.RemoveTunnel(name, sid)
+		keepalive.Remove(name, sid)
 		out, err := colab.StopSession(r.Context(), name, target)
 		if err != nil {
 			msg := strings.TrimSpace(out)
