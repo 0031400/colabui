@@ -64,6 +64,7 @@ func main() {
 	userAccounts := NewUserAccountHandler(auth, dbStore, googleAuth)
 
 	colab := NewColabManager(baseDir)
+	colab.SetDB(dbStore)
 	drive := NewDriveManager(baseDir)
 	tunnels := NewTunnelManager(baseDir)
 	jobs := NewJobManager(baseDir, colab, drive, tunnels, auth)
@@ -158,6 +159,38 @@ func main() {
 		}
 	}
 
+	isAdminUser := func(r *http.Request) bool {
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			return u.Role == "admin"
+		}
+		return true
+	}
+
+	canAccessAccount := func(r *http.Request, acc string) bool {
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			return UserOwnsAccount(u.ID, acc)
+		}
+		return true
+	}
+
+	requireAccountAccess := func(param string, next http.HandlerFunc) http.HandlerFunc {
+		return auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+			acc := r.PathValue(param)
+			if !canAccessAccount(r, acc) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权操作该账号"})
+				return
+			}
+			next(w, r)
+		})
+	}
+
+	agentKeyAccount := func(key string) string {
+		if idx := strings.IndexByte(key, '/'); idx > 0 {
+			return key[:idx]
+		}
+		return key
+	}
+
 	mux := http.NewServeMux()
 
 	// Auth routes
@@ -187,6 +220,10 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /api/config", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if !isAdminUser(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可修改全局服务配置"})
+			return
+		}
 		var req struct {
 			PublicURL string `json:"public_url"`
 		}
@@ -255,7 +292,8 @@ func main() {
 	mux.HandleFunc("POST /api/agent/heartbeat", tunnels.HandleHeartbeat)
 	mux.HandleFunc("POST /api/agent/cmd/{id}/event", tunnels.HandleAgentEvent)
 	mux.HandleFunc("POST /api/agent/output/upload-target", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+		key, ok := tunnels.VerifyAgentRequest(r)
+		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -264,6 +302,15 @@ func main() {
 			ForceRefresh bool   `json:"force_refresh"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if uid, _, isUser := parseUserScopedAccount(agentKeyAccount(key)); isUser {
+			target, err := userAccounts.EnsureUserOutputTarget(r.Context(), uid, req.Subdir)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, target)
+			return
+		}
 		target, err := drive.EnsureOutputTarget(r.Context(), req.Subdir, req.ForceRefresh)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -283,15 +330,27 @@ func main() {
 			SizeBytes int64  `json:"size_bytes"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		drive.InvalidateOutputs()
+		if _, _, isUser := parseUserScopedAccount(agentKeyAccount(key)); !isUser {
+			drive.InvalidateOutputs()
+		}
 		msg := fmt.Sprintf("uploaded %s/%s (%d bytes)", req.DrivePath, req.Filename, req.SizeBytes)
 		log.Printf("[output-sync] %s %s", key, msg)
 		sessionLogs.Append(key, "output", msg)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("GET /api/agent/workflows/list", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+		key, ok := tunnels.VerifyAgentRequest(r)
+		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if uid, _, isUser := parseUserScopedAccount(agentKeyAccount(key)); isUser {
+			res, err := userAccounts.ListUserWorkflows(r.Context(), uid)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
 			return
 		}
 		res, err := drive.ListWorkflowsForAgent(r.Context())
@@ -302,7 +361,8 @@ func main() {
 		writeJSON(w, http.StatusOK, res)
 	})
 	mux.HandleFunc("POST /api/agent/workflows/upload-target", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+		key, ok := tunnels.VerifyAgentRequest(r)
+		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -311,6 +371,15 @@ func main() {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if uid, _, isUser := parseUserScopedAccount(agentKeyAccount(key)); isUser {
+			res, err := userAccounts.UserWorkflowUploadTarget(r.Context(), uid, req.RelPath)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
 			return
 		}
 		res, err := drive.WorkflowUploadTarget(r.Context(), req.RelPath)
@@ -373,7 +442,7 @@ func main() {
 	})
 
 	// Per-session output auto-sync controls
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/output-sync", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/output-sync", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		acc := r.PathValue("name")
 		sid := r.PathValue("sid")
 		var req struct {
@@ -390,7 +459,7 @@ func main() {
 		en := tunnels.SetAutoSyncOutputs(acc, sid, req.Enabled)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "auto_sync_outputs": en})
 	}))
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/output-sync/now", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/output-sync/now", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		acc := r.PathValue("name")
 		sid := r.PathValue("sid")
 		key := acc + "/" + sid
@@ -409,7 +478,7 @@ func main() {
 	}))
 
 	// Per-session Colab shell keepalive controls
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/keepalive", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/keepalive", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		acc := r.PathValue("name")
 		sid := r.PathValue("sid")
 		var req struct {
@@ -422,7 +491,7 @@ func main() {
 		st := keepalive.SetEnabled(acc, sid, req.Enabled)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "keepalive": st})
 	}))
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/keepalive/now", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/keepalive/now", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		acc := r.PathValue("name")
 		sid := r.PathValue("sid")
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
@@ -436,7 +505,7 @@ func main() {
 	}))
 
 	// Per-session Logs, WebShell, and File Manager routes
-	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/logs", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/logs", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		acc := r.PathValue("name")
 		sid := r.PathValue("sid")
 		key := acc + "/" + sid
@@ -469,13 +538,13 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "remote_content": remoteContent})
 	}))
 
-	mux.HandleFunc("DELETE /api/accounts/{name}/sessions/{sid}/logs", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /api/accounts/{name}/sessions/{sid}/logs", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("name") + "/" + r.PathValue("sid")
 		sessionLogs.Clear(key)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
-	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/shell/ws", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/shell/ws", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		handleBrowserPTYWS(tunnels, w, r)
 	}))
 
@@ -483,7 +552,7 @@ func main() {
 		handleAgentPTYWS(tunnels, w, r)
 	})
 
-	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/logs/ws", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/logs/ws", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		handleBrowserLogsWS(tunnels, w, r)
 	}))
 
@@ -491,7 +560,7 @@ func main() {
 		handleAgentLogTailWS(tunnels, w, r)
 	})
 
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/shell/exec", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/shell/exec", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("name") + "/" + r.PathValue("sid")
 		var req struct {
 			Cmd string `json:"cmd"`
@@ -516,7 +585,7 @@ func main() {
 		writeJSON(w, http.StatusOK, ev.Data)
 	}))
 
-	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/fs/list", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/fs/list", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("name") + "/" + r.PathValue("sid")
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
@@ -531,7 +600,7 @@ func main() {
 		writeJSON(w, http.StatusOK, ev.Data)
 	}))
 
-	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/fs/read", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/fs/read", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("name") + "/" + r.PathValue("sid")
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
@@ -546,7 +615,7 @@ func main() {
 		writeJSON(w, http.StatusOK, ev.Data)
 	}))
 
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/fs/write", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/fs/write", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("name") + "/" + r.PathValue("sid")
 		var req struct {
 			Path    string `json:"path"`
@@ -571,7 +640,7 @@ func main() {
 		writeJSON(w, http.StatusOK, ev.Data)
 	}))
 
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/fs/mkdir", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/fs/mkdir", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("name") + "/" + r.PathValue("sid")
 		var req struct {
 			Path string `json:"path"`
@@ -593,7 +662,7 @@ func main() {
 		writeJSON(w, http.StatusOK, ev.Data)
 	}))
 
-	mux.HandleFunc("DELETE /api/accounts/{name}/sessions/{sid}/fs/delete", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /api/accounts/{name}/sessions/{sid}/fs/delete", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("name") + "/" + r.PathValue("sid")
 		var req struct {
 			Path string `json:"path"`
@@ -616,7 +685,7 @@ func main() {
 		writeJSON(w, http.StatusOK, ev.Data)
 	}))
 
-	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/fs/download", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/fs/download", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("name") + "/" + r.PathValue("sid")
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
@@ -643,7 +712,7 @@ func main() {
 		_, _ = w.Write(raw)
 	}))
 
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/fs/upload", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/fs/upload", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("name") + "/" + r.PathValue("sid")
 		var req struct {
 			Path       string `json:"path"`
@@ -668,15 +737,22 @@ func main() {
 		writeJSON(w, http.StatusOK, ev.Data)
 	}))
 
-	// Tunnel management routes (authenticated by admin session cookie)
+	// Tunnel management routes (authenticated by session cookie)
 	mux.HandleFunc("GET /api/tunnels", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		all := tunnels.ListPublic()
+		filtered := make([]TunnelRecord, 0, len(all))
+		for _, tr := range all {
+			if canAccessAccount(r, tr.Account) {
+				filtered = append(filtered, tr)
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"public_url": auth.Config().PublicURL,
-			"tunnels":    tunnels.ListPublic(),
+			"tunnels":    filtered,
 		})
 	}))
 
-	mux.HandleFunc("POST /api/tunnels/{acc}/{sid}/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/tunnels/{acc}/{sid}/stop", requireAccountAccess("acc", func(w http.ResponseWriter, r *http.Request) {
 		acc := r.PathValue("acc")
 		sid := r.PathValue("sid")
 		tunnels.RemoveTunnel(acc, sid)
@@ -686,7 +762,22 @@ func main() {
 	// Accounts routes
 	mux.HandleFunc("GET /api/accounts", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		force := r.URL.Query().Get("refresh") == "1"
-		list, err := colab.ListAccounts(r.Context(), force)
+		var (
+			list []AccountStatus
+			err  error
+		)
+		activeAcc := auth.Config().ActiveAccount
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			list, err = colab.ListUserAccounts(r.Context(), u.ID, force)
+			if !UserOwnsAccount(u.ID, activeAcc) {
+				activeAcc = ""
+				if len(list) > 0 {
+					activeAcc = list[0].Name
+				}
+			}
+		} else {
+			list, err = colab.ListAccounts(r.Context(), force)
+		}
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
@@ -695,7 +786,7 @@ func main() {
 			enrichAccount(&list[i])
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"active_account": auth.Config().ActiveAccount,
+			"active_account": activeAcc,
 			"public_url":     auth.Config().PublicURL,
 			"accounts":       list,
 		})
@@ -709,25 +800,31 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
 			return
 		}
+		if !canAccessAccount(r, req.Account) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权操作该账号"})
+			return
+		}
 		if err := colab.ValidateAccountName(req.Account); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		if err := auth.SetActiveAccount(req.Account); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
+		if _, isGoogle := auth.CurrentGoogleUser(r); !isGoogle {
+			if err := auth.SetActiveAccount(req.Account); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "active_account": req.Account})
 	}))
 
-	mux.HandleFunc("POST /api/accounts/{name}/refresh", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/refresh", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		st := colab.RefreshAccount(r.Context(), name)
 		enrichAccount(&st)
 		writeJSON(w, http.StatusOK, st)
 	}))
 
-	mux.HandleFunc("POST /api/accounts/{name}/start", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/start", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		var req struct {
 			Session string `json:"session"`
@@ -743,7 +840,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sid": sid, "output": out})
 	}))
 
-	mux.HandleFunc("POST /api/accounts/{name}/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/stop", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		tunnels.RemoveAccountTunnels(name)
 		keepalive.RemoveAccount(name)
@@ -756,7 +853,7 @@ func main() {
 	}))
 
 	// Per-session management routes
-	mux.HandleFunc("POST /api/accounts/{name}/sessions", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		var req struct {
 			SID string `json:"sid"`
@@ -793,7 +890,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sid": sid, "output": out})
 	}))
 
-	mux.HandleFunc("DELETE /api/accounts/{name}/sessions/{sid}", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /api/accounts/{name}/sessions/{sid}", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		sid := r.PathValue("sid")
 		target := r.URL.Query().Get("endpoint")
@@ -814,7 +911,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
 	}))
 
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/comfyui/start", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/comfyui/start", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		sid := r.PathValue("sid")
 		var req struct {
@@ -837,7 +934,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": j})
 	}))
 
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/comfyui/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/comfyui/stop", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		sid := r.PathValue("sid")
 		if err := jobs.StopSessionComfyUI(r.Context(), name, sid); err != nil {
@@ -847,7 +944,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/tunnel/start", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/tunnel/start", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		sid := r.PathValue("sid")
 		fallbackURL := ""
@@ -866,7 +963,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tunnel": rec})
 	}))
 
-	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/tunnel/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/tunnel/stop", requireAccountAccess("name", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		sid := r.PathValue("sid")
 		if err := jobs.StopSessionTunnel(r.Context(), name, sid); err != nil {
@@ -877,7 +974,7 @@ func main() {
 	}))
 
 	// Model Sync & Task Queue routes (fast Go Agent RPC)
-	mux.HandleFunc("GET /api/sync/session/{acc}/{sid}/models", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/sync/session/{acc}/{sid}/models", requireAccountAccess("acc", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("acc") + "/" + r.PathValue("sid")
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
@@ -889,7 +986,7 @@ func main() {
 		writeJSON(w, http.StatusOK, ev.Data)
 	}))
 
-	mux.HandleFunc("DELETE /api/sync/session/{acc}/{sid}/models", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /api/sync/session/{acc}/{sid}/models", requireAccountAccess("acc", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("acc") + "/" + r.PathValue("sid")
 		var req struct {
 			Category string `json:"category"`
@@ -926,6 +1023,10 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
 			return
 		}
+		if !canAccessAccount(r, req.Account) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权操作该账号"})
+			return
+		}
 		tasks, err := syncQueue.Enqueue(req.Account, req.SID, req.Items)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -944,6 +1045,14 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
 			return
 		}
+		if !canAccessAccount(r, req.Account) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权操作该账号"})
+			return
+		}
+		if !isAdminUser(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可推送模型至公共主仓库"})
+			return
+		}
 		tasks, err := syncQueue.EnqueuePush(req.Account, req.SID, req.Items)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -954,15 +1063,24 @@ func main() {
 
 	// Workflow management & sync routes
 	mux.HandleFunc("GET /api/drive/workflows", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			res, err := userAccounts.ListUserWorkflows(r.Context(), u.ID)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"files": res.Files, "scope": "personal"})
+			return
+		}
 		res, err := drive.ListWorkflowsForAgent(r.Context())
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"files": res.Files})
+		writeJSON(w, http.StatusOK, map[string]any{"files": res.Files, "scope": "master"})
 	}))
 
-	mux.HandleFunc("GET /api/sync/session/{acc}/{sid}/workflows", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/sync/session/{acc}/{sid}/workflows", requireAccountAccess("acc", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("acc") + "/" + r.PathValue("sid")
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
@@ -974,7 +1092,7 @@ func main() {
 		writeJSON(w, http.StatusOK, ev.Data)
 	}))
 
-	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/workflows/pull", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/workflows/pull", requireAccountAccess("acc", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("acc") + "/" + r.PathValue("sid")
 		var req struct {
 			Files     []string `json:"files"`
@@ -995,7 +1113,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": ev.Data})
 	}))
 
-	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/workflows/archive", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/workflows/archive", requireAccountAccess("acc", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("acc") + "/" + r.PathValue("sid")
 		var req struct {
 			Files []string `json:"files"`
@@ -1024,7 +1142,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"files": res.Files})
 	}))
 
-	mux.HandleFunc("GET /api/sync/session/{acc}/{sid}/plugins", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/sync/session/{acc}/{sid}/plugins", requireAccountAccess("acc", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("acc") + "/" + r.PathValue("sid")
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
@@ -1036,7 +1154,7 @@ func main() {
 		writeJSON(w, http.StatusOK, ev.Data)
 	}))
 
-	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/plugins/pull", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/plugins/pull", requireAccountAccess("acc", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("acc") + "/" + r.PathValue("sid")
 		var req struct {
 			Files       []string `json:"files"`
@@ -1059,7 +1177,11 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": ev.Data})
 	}))
 
-	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/plugins/archive", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/plugins/archive", requireAccountAccess("acc", func(w http.ResponseWriter, r *http.Request) {
+		if !isAdminUser(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可归档插件至公共主仓库"})
+			return
+		}
 		key := r.PathValue("acc") + "/" + r.PathValue("sid")
 		var req struct {
 			Files []string `json:"files"`
@@ -1092,6 +1214,10 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /api/accounts/oauth/start", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if _, isGoogle := auth.CurrentGoogleUser(r); isGoogle {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "请前往「个人设置」绑定或管理 Google 算力账号"})
+			return
+		}
 		var req struct {
 			Account string `json:"account"`
 		}
@@ -1108,6 +1234,10 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /api/accounts/oauth/complete", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if _, isGoogle := auth.CurrentGoogleUser(r); isGoogle {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "请前往「个人设置」绑定或管理 Google 算力账号"})
+			return
+		}
 		var req struct {
 			Account string `json:"account"`
 			Code    string `json:"code"`
@@ -1148,6 +1278,10 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /api/drive/models/{id}/rename", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if !isAdminUser(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可修改公共模型仓库"})
+			return
+		}
 		id := r.PathValue("id")
 		var req struct {
 			Name string `json:"name"`
@@ -1166,6 +1300,10 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /api/drive/models/{id}/move", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if !isAdminUser(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可修改公共模型仓库"})
+			return
+		}
 		id := r.PathValue("id")
 		var req struct {
 			Category string `json:"category"`
@@ -1184,6 +1322,10 @@ func main() {
 	}))
 
 	mux.HandleFunc("DELETE /api/drive/models/{id}", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if !isAdminUser(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可删除公共模型仓库文件"})
+			return
+		}
 		id := r.PathValue("id")
 		raw, err := drive.DeleteFile(r.Context(), id)
 		if err != nil {
@@ -1195,6 +1337,15 @@ func main() {
 	}))
 
 	mux.HandleFunc("GET /api/drive/outputs", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			list, err := userAccounts.ListUserOutputs(r.Context(), u.ID)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, list)
+			return
+		}
 		force := r.URL.Query().Get("refresh") == "1"
 		raw, err := drive.Outputs(r.Context(), force)
 		if err != nil {
@@ -1207,6 +1358,12 @@ func main() {
 
 	mux.HandleFunc("GET /api/drive/file/{id}", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			if err := userAccounts.StreamUserDriveFile(r.Context(), w, u.ID, id); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			}
+			return
+		}
 		p, err := drive.CachedFile(r.Context(), id)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1217,6 +1374,10 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /api/drive/download", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if !isAdminUser(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可向公共主仓库下载模型"})
+			return
+		}
 		var req DownloadModelRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
@@ -1265,6 +1426,10 @@ func main() {
 		if req.Account == "" {
 			req.Account = auth.Config().ActiveAccount
 		}
+		if !canAccessAccount(r, req.Account) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权操作该账号"})
+			return
+		}
 		j, err := jobs.StartGenerate(req)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1298,6 +1463,10 @@ func main() {
 		}
 		acc := r.PathValue("acc")
 		sid := r.PathValue("sid")
+		if !canAccessAccount(r, acc) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		http.Redirect(w, r, fmt.Sprintf("/comfyui/%s/%s/", acc, sid), http.StatusFound)
 	})
 
@@ -1307,6 +1476,10 @@ func main() {
 		}
 		acc := r.PathValue("acc")
 		sid := r.PathValue("sid")
+		if !canAccessAccount(r, acc) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		tunnels.ProxyTo(w, r, acc, sid, fmt.Sprintf("/comfyui/%s/%s", acc, sid))
 	})
 

@@ -11,6 +11,7 @@ export default function AccountsTab({
   refreshAllAccounts,
   refreshSingleAccount,
   onOpenOAuth,
+  onGoSettings,
   onSwitchAccount,
   onStopAll,
   onCreateSession,
@@ -37,7 +38,7 @@ export default function AccountsTab({
             {isPending('accounts:refresh_all') ? '刷新中...' : '刷新全部账号'}
           </button>
           <button className="btn btn-sm btn-primary" onClick={onOpenOAuth}>
-            + 添加 / 重登 Google 账号
+            {auth?.authMode === 'google' ? '+ 管理 / 绑定 Colab 账号' : '+ 添加 / 重登 Google 账号'}
           </button>
         </div>
       </div>
@@ -62,13 +63,25 @@ export default function AccountsTab({
       )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {accounts.length === 0 && auth?.authMode === 'google' && (
+          <div className="card" style={{ textAlign: 'center', padding: '32px 20px' }}>
+            <div style={{ fontSize: 15, fontWeight: 500, marginBottom: 8 }}>尚未绑定 Colab 算力账号</div>
+            <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 14 }}>
+              前往「个人设置」为主账号或小号完成 Colab 算力授权后，即可在此创建 GPU/CPU 会话并运行 ComfyUI。
+            </div>
+            <button className="btn btn-sm btn-primary" onClick={onGoSettings || onOpenOAuth}>
+              前往个人设置绑定算力
+            </button>
+          </div>
+        )}
         {accounts.map((a) => {
           const spec = newSess[a.name] || { sid: '', gpu: 'T4' }
+          const displayName = /^u\d+_/.test(a.name) ? a.name.replace(/^u\d+_/, '') : a.name
           return (
             <div className="card" key={a.name} style={{ borderColor: a.name === auth.activeAccount ? 'var(--accent)' : undefined }}>
               <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                  <strong style={{ fontSize: 17 }}>{a.name}</strong>
+                  <strong style={{ fontSize: 17 }}>{displayName}</strong>
                   {a.email && <span className="badge">{a.email}</span>}
                   {a.name === auth.activeAccount && <span className="badge badge-green">当前主力</span>}
                 </div>

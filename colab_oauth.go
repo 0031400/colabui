@@ -56,6 +56,9 @@ func (c *ColabManager) legacyKeyringPath(acc string) string {
 }
 
 func (c *ColabManager) hasAccountToken(acc string) bool {
+	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+		return c.hasDBAccountToken(uid, alias)
+	}
 	if st, err := os.Stat(c.tokenFilePath(acc)); err == nil && st.Size() > 20 {
 		return true
 	}
@@ -66,6 +69,9 @@ func (c *ColabManager) hasAccountToken(acc string) bool {
 }
 
 func (c *ColabManager) loadAccountToken(acc string) (*ColabToken, error) {
+	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+		return c.loadDBAccountToken(uid, alias)
+	}
 	p := c.tokenFilePath(acc)
 	if b, err := os.ReadFile(p); err == nil {
 		var tok ColabToken
@@ -93,6 +99,9 @@ func (c *ColabManager) loadAccountToken(acc string) (*ColabToken, error) {
 }
 
 func (c *ColabManager) saveAccountToken(acc string, tok *ColabToken) error {
+	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+		return c.saveDBAccountToken(uid, alias, tok)
+	}
 	dir := filepath.Join(c.baseDir, "accounts", acc)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

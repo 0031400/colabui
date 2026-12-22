@@ -1170,7 +1170,14 @@ export default function App() {
             setNewSess={setNewSess}
             refreshAllAccounts={refreshAllAccounts}
             refreshSingleAccount={refreshSingleAccount}
-            onOpenOAuth={() => { setOauthAcc(`acc${accounts.length + 1}`); setOauthUrl(''); setOauthCode(''); setOauthMsg(''); setOauthModal(true) }}
+            onOpenOAuth={() => {
+              if (auth.authMode === 'google') {
+                switchTab('settings')
+                return
+              }
+              setOauthAcc(`acc${accounts.length + 1}`); setOauthUrl(''); setOauthCode(''); setOauthMsg(''); setOauthModal(true)
+            }}
+            onGoSettings={() => switchTab('settings')}
             onSwitchAccount={onSwitchAccount}
             onStopAll={onStopAll}
             onCreateSession={onCreateSession}
@@ -1189,9 +1196,11 @@ export default function App() {
 
         {tab === 'gallery' && (
           <GalleryTab
+            auth={auth}
             outputs={outputs}
             refreshOutputsOnly={refreshOutputsOnly}
             onSelectLightbox={setLightbox}
+            onGoSettings={() => switchTab('settings')}
             isPending={isPending}
           />
         )}

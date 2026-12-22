@@ -149,6 +149,10 @@ func (c *ColabManager) loadLocalSessions(acc string) map[string]*LocalSessionRec
 	c.sessMu.Lock()
 	defer c.sessMu.Unlock()
 
+	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+		return c.loadDBSessions(uid, alias)
+	}
+
 	res := make(map[string]*LocalSessionRecord)
 	p := c.sessionsFilePath(acc)
 	if b, err := os.ReadFile(p); err == nil {
@@ -193,6 +197,11 @@ func (c *ColabManager) loadLocalSessions(acc string) map[string]*LocalSessionRec
 func (c *ColabManager) saveLocalSessions(acc string, data map[string]*LocalSessionRecord) {
 	c.sessMu.Lock()
 	defer c.sessMu.Unlock()
+
+	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+		c.saveDBSessions(uid, alias, data)
+		return
+	}
 
 	dir := filepath.Join(c.baseDir, "accounts", acc)
 	_ = os.MkdirAll(dir, 0o700)

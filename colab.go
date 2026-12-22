@@ -51,6 +51,7 @@ type AccountStatus struct {
 type ColabManager struct {
 	baseDir    string
 	httpClient *http.Client
+	db         *DBStore
 	mu         sync.RWMutex
 	cache      map[string]AccountStatus
 	comfyState map[string]bool // "acc/sid" -> running
@@ -109,6 +110,15 @@ func (c *ColabManager) IsComfyRunning(acc, sid string) bool {
 }
 
 func (c *ColabManager) getAccountEmail(ctx context.Context, acc string) string {
+	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+		if _, email, _, err := c.lookupDBAccountID(ctx, uid, alias); err == nil && email != "" {
+			return email
+		}
+		if tok, err := c.loadAccountToken(acc); err == nil && tok.Email != "" {
+			return tok.Email
+		}
+		return ""
+	}
 	profilePath := filepath.Join(c.baseDir, "accounts", acc, "profile.json")
 	if b, err := os.ReadFile(profilePath); err == nil {
 		var p struct {
