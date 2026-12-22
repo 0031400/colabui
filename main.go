@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1871,35 +1872,59 @@ func main() {
 		cacheDir := filepath.Join(baseDir, "data", "studio_outputs")
 		_ = os.MkdirAll(cacheDir, 0o700)
 		cachePath := filepath.Join(cacheDir, j.ID+".png")
-		if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 {
-			w.Header().Set("Content-Type", "image/png")
-			http.ServeFile(w, r, cachePath)
-			return
+		if b, err := os.ReadFile(cachePath); err == nil && len(b) > 0 {
+			isTruncPNG := bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n")) && !bytes.HasSuffix(b, []byte("IEND\xaeB`\x82"))
+			if !isTruncPNG {
+				w.Header().Set("Content-Type", "image/png")
+				_, _ = w.Write(b)
+				return
+			}
+			_ = os.Remove(cachePath)
 		}
 		key := j.Account + "/" + j.Hardware
 		if !tunnels.IsConnected(key) {
 			http.Error(w, "生成图片未缓存，且对应会话当前不在线", http.StatusBadGateway)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		// Fetch in 256 KB raw chunks (~341 KB base64) to stay safely under shell_exec's 512 KB stdout limit
+		const chunkSize = 256 * 1024
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 		defer cancel()
-		script := fmt.Sprintf(`python3 - <<'PYEOF'
+		var buf bytes.Buffer
+		for offset := 0; offset < 32*1024*1024; offset += chunkSize {
+			script := fmt.Sprintf(`python3 - <<'PYEOF'
 import base64, sys
 p = %q
 with open(p, "rb") as f:
-    sys.stdout.write(base64.b64encode(f.read()).decode("ascii"))
-PYEOF`, j.OutputPath)
-		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
-			"action": "shell_exec",
-			"script": script,
-		})
-		if err != nil {
-			http.Error(w, "拉取图片失败: "+err.Error(), http.StatusBadGateway)
-			return
+    f.seek(%d)
+    data = f.read(%d)
+sys.stdout.write(base64.b64encode(data).decode("ascii"))
+PYEOF`, j.OutputPath, offset, chunkSize)
+			ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+				"action": "shell_exec",
+				"script": script,
+			})
+			if err != nil {
+				http.Error(w, "拉取图片失败: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+			stdout, _ := ev.Data["stdout"].(string)
+			trimmed := strings.TrimSpace(stdout)
+			if trimmed == "" {
+				break
+			}
+			part, decErr := base64.StdEncoding.DecodeString(trimmed)
+			if decErr != nil {
+				http.Error(w, "解码图片分片失败", http.StatusBadGateway)
+				return
+			}
+			buf.Write(part)
+			if len(part) < chunkSize {
+				break
+			}
 		}
-		stdout, _ := ev.Data["stdout"].(string)
-		raw, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(stdout))
-		if decErr != nil || len(raw) == 0 {
+		raw := buf.Bytes()
+		if len(raw) == 0 {
 			http.Error(w, "读取图片内容失败（文件可能已被清理）", http.StatusNotFound)
 			return
 		}
