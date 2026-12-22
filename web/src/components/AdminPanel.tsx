@@ -27,6 +27,10 @@ export default function AdminPanel({
   const [moveTarget, setMoveTarget] = useState<any>(null)
   const [moveCategory, setMoveCategory] = useState('checkpoints')
   const [modelOpErr, setModelOpErr] = useState('')
+  const [colabOAuthOpen, setColabOAuthOpen] = useState(false)
+  const [colabOAuthUrl, setColabOAuthUrl] = useState('')
+  const [colabOAuthCode, setColabOAuthCode] = useState('')
+  const [colabOAuthErr, setColabOAuthErr] = useState('')
 
   const [pendingActions, setPendingActions] = useState<Record<string, boolean>>({})
   const pendingRef = useRef<Record<string, boolean>>({})
@@ -209,6 +213,38 @@ export default function AdminPanel({
     })
   }
 
+  async function onStartAdminColabOAuth() {
+    return runAction('admin:colab_oauth_start', async () => {
+      setColabOAuthErr('')
+      setColabOAuthCode('')
+      setColabOAuthUrl('')
+      setColabOAuthOpen(true)
+      try {
+        const res = await api('/api/admin/colab/oauth/start', { method: 'POST' })
+        setColabOAuthUrl(res?.url || '')
+      } catch (err: any) {
+        setColabOAuthErr(err.message)
+      }
+    })
+  }
+
+  async function onCompleteAdminColabOAuth(e: React.FormEvent) {
+    e.preventDefault()
+    return runAction('admin:colab_oauth_complete', async () => {
+      setColabOAuthErr('')
+      try {
+        await api('/api/admin/colab/oauth/complete', {
+          method: 'POST',
+          body: JSON.stringify({ code: colabOAuthCode.trim() }),
+        })
+        setColabOAuthOpen(false)
+        await loadAll()
+      } catch (err: any) {
+        setColabOAuthErr(err.message)
+      }
+    })
+  }
+
   async function onDeleteModel(m: any) {
     if (!confirm(`确定永久删除内置 Drive 中的模型？\n\nmodels/${m.category}/${m.name} (${fmtBytes(m.size_bytes)})\n\n删除后无法恢复。`)) return
     return runAction(`model:del:${m.id}`, async () => {
@@ -262,9 +298,22 @@ export default function AdminPanel({
 
       <main className="container" style={{ maxWidth: 1400, margin: '0 auto', padding: '20px 16px' }}>
         <div className="card" style={{ marginBottom: 16 }}>
-          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <h3 style={{ margin: 0 }}>主 Drive 账号会话</h3>
-            <button className="btn btn-sm" type="button" onClick={() => loadAll()}>刷新会话</button>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0 }}>主 Drive 与管理员 Colab</h3>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <a className="btn btn-sm" href="/auth/google/bind-master-drive" style={{ textDecoration: 'none' }}>
+                授权主 Drive
+              </a>
+              <button
+                className="btn btn-sm btn-primary"
+                type="button"
+                disabled={isPending('admin:colab_oauth_start')}
+                onClick={onStartAdminColabOAuth}
+              >
+                {isPending('admin:colab_oauth_start') ? '获取中...' : '授权管理员 Colab'}
+              </button>
+              <button className="btn btn-sm" type="button" onClick={() => loadAll()}>刷新会话</button>
+            </div>
           </div>
           {(() => {
             const allSessions: any[] = []
@@ -380,6 +429,40 @@ export default function AdminPanel({
               <button type="button" className="btn btn-sm" onClick={() => setMoveTarget(null)}>取消</button>
               <button type="submit" className="btn btn-sm btn-primary" disabled={isPending('modal:move')}>
                 {isPending('modal:move') ? '移动中...' : '确认移动'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {colabOAuthOpen && (
+        <div className="modal-backdrop" onClick={() => setColabOAuthOpen(false)}>
+          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={onCompleteAdminColabOAuth}>
+            <h3 style={{ marginTop: 0 }}>授权管理员 Colab 算力</h3>
+            <div className="hint" style={{ marginBottom: 10 }}>
+              1. 打开下方链接并授权 Google 账号；2. 将回调页显示的授权码粘贴到输入框提交。
+            </div>
+            {colabOAuthUrl && (
+              <div className="field">
+                <a className="btn btn-sm" href={colabOAuthUrl} target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>
+                  打开 Google 授权页 ↗
+                </a>
+              </div>
+            )}
+            <div className="field">
+              <label>授权码</label>
+              <input
+                value={colabOAuthCode}
+                onChange={(e) => setColabOAuthCode(e.target.value)}
+                placeholder="粘贴授权码..."
+                required
+              />
+            </div>
+            {colabOAuthErr && <div className="err-text" style={{ marginBottom: 8 }}>{colabOAuthErr}</div>}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn btn-sm" onClick={() => setColabOAuthOpen(false)}>取消</button>
+              <button type="submit" className="btn btn-sm btn-primary" disabled={isPending('admin:colab_oauth_complete') || !colabOAuthCode.trim()}>
+                {isPending('admin:colab_oauth_complete') ? '提交中...' : '完成授权'}
               </button>
             </div>
           </form>

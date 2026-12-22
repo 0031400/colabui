@@ -178,8 +178,8 @@ func (g *GoogleAuthHandler) HandleBindMasterDrive(w http.ResponseWriter, r *http
 		http.Redirect(w, r, "/console", http.StatusFound)
 		return
 	}
-	if u, isGoogle := g.auth.CurrentGoogleUser(r); isGoogle && u.Role != "admin" {
-		writeAuthErrorHTML(w, http.StatusForbidden, "仅管理员可操作", "只有管理员可以重新授权公共主仓 Google Drive。")
+	if _, ok := g.auth.CurrentLocalAdmin(r); !ok {
+		writeAuthErrorHTML(w, http.StatusForbidden, "仅管理员可操作", "请先登录 /admin 后再授权内置主 Google Drive。")
 		return
 	}
 
@@ -353,7 +353,7 @@ func (g *GoogleAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		log.Printf("[auth] admin refreshed Master Drive token (data/master_drive_token.json) for %s", profile.Email)
-		http.Redirect(w, r, "/console?tab=models&master_drive=ok", http.StatusFound)
+		http.Redirect(w, r, "/admin?master_drive=ok", http.StatusFound)
 		return
 	}
 

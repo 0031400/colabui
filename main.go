@@ -1530,6 +1530,39 @@ func main() {
 		writeJSON(w, http.StatusOK, j)
 	}))
 
+	mux.HandleFunc("POST /api/admin/colab/oauth/start", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		acc := auth.Config().ActiveAccount
+		if acc == "" {
+			acc = "acc1"
+		}
+		authURL, err := colab.StartAccountOAuth(acc)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"account": acc, "url": authURL})
+	}))
+
+	mux.HandleFunc("POST /api/admin/colab/oauth/complete", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Code string `json:"code"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		acc := auth.Config().ActiveAccount
+		if acc == "" {
+			acc = "acc1"
+		}
+		st, err := colab.CompleteAccountOAuth(r.Context(), acc, strings.TrimSpace(req.Code))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "account": st})
+	}))
+
 	mux.HandleFunc("GET /api/admin/accounts", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
 		force := r.URL.Query().Get("refresh") == "1"
 		list, err := colab.ListAccounts(r.Context(), force)
