@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -319,7 +320,7 @@ func (s *DBStore) LoginOrRegisterGoogleUser(ctx context.Context, sub, email, nam
 		return nil, err
 	}
 
-	_, err = tx.ExecContext(ctx, `INSERT INTO google_accounts (owner_user_id, google_sub, alias, email, is_primary) VALUES (?, ?, 'main', ?, 1)`,
+	_, err = tx.ExecContext(ctx, `INSERT INTO google_accounts (owner_user_id, google_sub, alias, email, is_primary) VALUES (?, ?, '0', ?, 1)`,
 		uid, sub, email)
 	if err != nil {
 		return nil, err
@@ -484,18 +485,36 @@ func (s *DBStore) UpsertBoundGoogleAccount(ctx context.Context, ownerID int64, s
 		return nil, err
 	}
 
-	// Pick unique alias under ownerID
+	// Primary account is always '0'; sub-accounts auto-increment from '1', '2', '3'...
 	alias = strings.TrimSpace(alias)
-	if alias == "" {
-		alias = "alt"
-	}
-	finalAlias := alias
-	for i := 1; i <= 50; i++ {
+	finalAlias := ""
+	if alias != "" && alias != "auto" && alias != "0" && alias != "alt" && alias != "alt1" && alias != "drive" {
 		var cnt int
-		if tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM google_accounts WHERE owner_user_id=? AND alias=?`, ownerID, finalAlias).Scan(&cnt) == nil && cnt == 0 {
-			break
+		if tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM google_accounts WHERE owner_user_id=? AND alias=?`, ownerID, alias).Scan(&cnt) == nil && cnt == 0 {
+			finalAlias = alias
 		}
-		finalAlias = fmt.Sprintf("%s%d", alias, i)
+	}
+	if finalAlias == "" {
+		used := make(map[string]bool)
+		if rws, qErr := tx.QueryContext(ctx, `SELECT alias FROM google_accounts WHERE owner_user_id=?`, ownerID); qErr == nil {
+			for rws.Next() {
+				var a string
+				if rws.Scan(&a) == nil {
+					used[a] = true
+				}
+			}
+			_ = rws.Close()
+		}
+		for i := 1; i <= 9999; i++ {
+			cand := strconv.Itoa(i)
+			if !used[cand] {
+				finalAlias = cand
+				break
+			}
+		}
+		if finalAlias == "" {
+			finalAlias = fmt.Sprintf("%d", time.Now().Unix())
+		}
 	}
 
 	var res sql.Result

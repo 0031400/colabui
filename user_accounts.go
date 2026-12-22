@@ -99,7 +99,7 @@ func (h *UserAccountHandler) HandleStartColabBind(w http.ResponseWriter, r *http
 	}
 	alias := strings.TrimSpace(req.Alias)
 	if alias == "" {
-		alias = "alt"
+		alias = "auto"
 	}
 	if !validAccNameRe.MatchString(alias) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "别名仅允许 1-32 位字母、数字、下划线或短横线"})

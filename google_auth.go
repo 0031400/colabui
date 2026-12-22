@@ -121,7 +121,7 @@ func (g *GoogleAuthHandler) HandleBindDrive(w http.ResponseWriter, r *http.Reque
 	}
 	alias := strings.TrimSpace(r.URL.Query().Get("alias"))
 	if alias == "" {
-		alias = "drive"
+		alias = "auto"
 	}
 
 	state := randomURLSafe(24)

@@ -18,14 +18,11 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
 
   // Bind Colab modal
   const [colabModal, setColabModal] = useState(false)
-  const [colabAlias, setColabAlias] = useState('alt1')
+  const [colabAlias, setColabAlias] = useState('auto')
   const [colabUrl, setColabUrl] = useState('')
   const [colabCode, setColabCode] = useState('')
   const [colabBusy, setColabBusy] = useState(false)
   const [colabErr, setColabErr] = useState('')
-
-  // Drive bind alias
-  const [driveAlias, setDriveAlias] = useState('alt1')
 
   // Save storage busy
   const [savingStorage, setSavingStorage] = useState(false)
@@ -60,7 +57,7 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
   }, [loadData])
 
   async function startColabBind(presetAlias?: string) {
-    const alias = (presetAlias ?? colabAlias).trim() || 'alt1'
+    const alias = (presetAlias ?? 'auto').trim() || 'auto'
     setColabAlias(alias)
     setColabUrl('')
     setColabCode('')
@@ -90,7 +87,7 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
     try {
       await api('/api/user/accounts/colab/complete', {
         method: 'POST',
-        body: JSON.stringify({ alias: colabAlias.trim() || 'alt1', code: colabCode.trim() }),
+        body: JSON.stringify({ alias: colabAlias.trim() || 'auto', code: colabCode.trim() }),
       })
       setColabModal(false)
       setMsg('Colab 算力账号已绑定')
@@ -238,18 +235,12 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
               </div>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <input
-                style={{ width: 110, padding: '5px 8px', fontSize: 13 }}
-                value={driveAlias}
-                onChange={(e) => setDriveAlias(e.target.value)}
-                placeholder="小号别名"
-              />
-              <button className="btn btn-sm btn-primary" onClick={() => startColabBind(driveAlias)}>
+              <button className="btn btn-sm btn-primary" onClick={() => startColabBind('auto')}>
                 + 绑定 Colab 算力
               </button>
               <a
                 className="btn btn-sm"
-                href={`/auth/google/bind-drive?alias=${encodeURIComponent(driveAlias.trim() || 'alt')}`}
+                href="/auth/google/bind-drive?alias=auto"
                 style={{ textDecoration: 'none' }}
               >
                 + 授权 Drive 存储
