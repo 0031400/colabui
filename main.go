@@ -1873,8 +1873,9 @@ func main() {
 		_ = os.MkdirAll(cacheDir, 0o700)
 		cachePath := filepath.Join(cacheDir, j.ID+".png")
 		if b, err := os.ReadFile(cachePath); err == nil && len(b) > 0 {
-			isTruncPNG := bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n")) && !bytes.HasSuffix(b, []byte("IEND\xaeB`\x82"))
-			if !isTruncPNG {
+			pngHeader := []byte("\x89PNG\r\n\x1a\n")
+			pngEnd := []byte("IEND\xaeB`\x82")
+			if bytes.HasPrefix(b, pngHeader) && bytes.HasSuffix(b, pngEnd) {
 				w.Header().Set("Content-Type", "image/png")
 				_, _ = w.Write(b)
 				return
