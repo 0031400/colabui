@@ -22,6 +22,7 @@ export default function ModelsTab({
   setDl,
   onDownloadModel,
   latestDlJob,
+  dlJobs,
   onCancelJob,
   isPending,
 }: any) {
@@ -29,7 +30,49 @@ export default function ModelsTab({
   const [rightTab, setRightTab] = useState<'master' | 'remote'>(isUserMode ? 'master' : 'remote')
   const [masterCatFilter, setMasterCatFilter] = useState('all')
   const [masterSearch, setMasterSearch] = useState('')
-  const dlRunning = latestDlJob?.status === 'running'
+  const [expandedJobId, setExpandedJobId] = useState<string | null>(null)
+  const queueJobs: any[] = Array.isArray(dlJobs) ? dlJobs : (latestDlJob ? [latestDlJob] : [])
+  const runningCount = queueJobs.filter((j) => j.status === 'running' || j.status === 'queued').length
+
+  function parseJobProgress(job: any) {
+    const logs = String(job?.logs || '')
+    const lines = logs.split('\n').filter(Boolean)
+    let percent: number | null = null
+    let detail = ''
+    let currentFile = ''
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const ln = lines[i].trim()
+      if (!currentFile) {
+        const fm = ln.match(/正在复制文件:\s*(.+)$/)
+        if (fm) currentFile = fm[1].trim()
+      }
+      if (percent === null && !detail) {
+        const pm = ln.match(/(\d+(?:\.\d+)?)%\s*\(([^)]+)\)/)
+        if (pm) {
+          percent = Math.max(0, Math.min(100, Number(pm[1])))
+          detail = pm[2].trim()
+          continue
+        }
+        const bm = ln.match(/已传输:\s*(.+)$/)
+        if (bm) {
+          detail = bm[1].trim()
+          continue
+        }
+      }
+      if (currentFile && (percent !== null || detail)) break
+    }
+    if (job?.status === 'succeeded') percent = 100
+    return { percent, detail, currentFile }
+  }
+
+  function statusLabel(st: string) {
+    if (st === 'running') return '进行中'
+    if (st === 'queued') return '排队中'
+    if (st === 'succeeded') return '已完成'
+    if (st === 'failed') return '失败'
+    if (st === 'canceled') return '已取消'
+    return st || '未知'
+  }
 
   const allMasterModels = isUserMode
     ? MODEL_CATEGORIES.flatMap((cat) => ((masterModels && masterModels[cat]) || []).map((m: any) => ({ ...m, category: cat })))
@@ -188,7 +231,7 @@ export default function ModelsTab({
                         <button
                           type="button"
                           className="btn btn-sm btn-primary"
-                          disabled={dlRunning || isPending(`model:import:${m.id}`)}
+                          disabled={(runningCount > 0) || isPending(`model:import:${m.id}`)}
                           onClick={() => onImportMasterModel && onImportMasterModel(m)}
                         >
                           {isPending(`model:import:${m.id}`) ? '提交中...' : '下载到我的库'}
@@ -255,49 +298,103 @@ export default function ModelsTab({
                   placeholder="公开直链可留空"
                 />
               </div>
-              {dlRunning ? (
-                <button
-                  className="btn btn-danger"
-                  style={{ width: '100%' }}
-                  type="button"
-                  disabled={isPending(`job:cancel:${latestDlJob.id}`)}
-                  onClick={() => onCancelJob(latestDlJob.id)}
-                >
-                  {isPending(`job:cancel:${latestDlJob.id}`) ? '取消中...' : '取消当前下载任务'}
-                </button>
-              ) : (
-                <button className="btn btn-primary" style={{ width: '100%' }} type="submit" disabled={isPending('job:download')}>
-                  {isPending('job:download') ? '提交中...' : '开始云端离线拉取（不走本机流量）'}
-                </button>
-              )}
+              <button className="btn btn-primary" style={{ width: '100%' }} type="submit" disabled={isPending('job:download')}>
+                {isPending('job:download') ? '提交中...' : '加入下载队列（不走本机流量）'}
+              </button>
             </form>
           )}
         </div>
 
-        {latestDlJob && (
-          <div className="card">
-            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <h3 style={{ margin: 0 }}>最近下载 / 导入任务</h3>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span className={`badge ${latestDlJob.status === 'succeeded' ? 'badge-green' : latestDlJob.status === 'failed' ? 'badge-red' : latestDlJob.status === 'canceled' ? '' : 'badge-amber'}`}>
-                  {latestDlJob.status}
-                </span>
-                {dlRunning && (
-                  <button
-                    className="btn btn-sm btn-danger"
-                    disabled={isPending(`job:cancel:${latestDlJob.id}`)}
-                    onClick={() => onCancelJob(latestDlJob.id)}
-                  >
-                    {isPending(`job:cancel:${latestDlJob.id}`) ? '取消中...' : '取消'}
-                  </button>
-                )}
-              </div>
-            </div>
-            <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 8 }}>{latestDlJob.summary}</div>
-            {latestDlJob.error && <div className="err-text" style={{ marginBottom: 8 }}>{latestDlJob.error}</div>}
-            <div className="log-box" style={{ maxHeight: 220 }}>{latestDlJob.logs || '等待日志...'}</div>
+        <div className="card">
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <h3 style={{ margin: 0 }}>
+              任务队列（共 {queueJobs.length} 个{runningCount > 0 ? ` · 进行中 ${runningCount}` : ''}）
+            </h3>
           </div>
-        )}
+          {queueJobs.length === 0 ? (
+            <div style={{ fontSize: 13, color: 'var(--muted)', padding: '12px 0' }}>
+              暂无下载或导入任务
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 420, overflowY: 'auto' }}>
+              {queueJobs.map((job) => {
+                const active = job.status === 'running' || job.status === 'queued'
+                const { percent, detail, currentFile } = parseJobProgress(job)
+                const isExpanded = expandedJobId === job.id || (active && expandedJobId === null && queueJobs[0]?.id === job.id)
+                const badgeCls =
+                  job.status === 'succeeded'
+                    ? 'badge-green'
+                    : job.status === 'failed'
+                    ? 'badge-red'
+                    : active
+                    ? 'badge-amber'
+                    : ''
+                return (
+                  <div className="session-card" key={job.id}>
+                    <div className="session-head" style={{ gap: 8 }}>
+                      <div className="session-title" style={{ minWidth: 0 }}>
+                        <span className={`badge ${badgeCls}`}>{statusLabel(job.status)}</span>
+                        <span style={{ fontWeight: 500, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {job.summary}
+                        </span>
+                      </div>
+                      <div className="toolbar" style={{ flex: '0 0 auto' }}>
+                        <button
+                          className="btn btn-sm btn-ghost"
+                          type="button"
+                          onClick={() => setExpandedJobId(isExpanded ? '__none__' : job.id)}
+                        >
+                          {isExpanded ? '收起日志' : '日志'}
+                        </button>
+                        {active && (
+                          <button
+                            className="btn btn-sm btn-danger"
+                            type="button"
+                            disabled={isPending(`job:cancel:${job.id}`)}
+                            onClick={() => onCancelJob(job.id)}
+                          >
+                            {isPending(`job:cancel:${job.id}`) ? '取消中...' : '取消'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {(active || percent !== null || detail || currentFile) && (
+                      <div style={{ marginTop: 8 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--muted)', marginBottom: 4, gap: 8 }}>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {currentFile || (active ? '正在准备传输...' : '')}
+                          </span>
+                          <span style={{ flex: '0 0 auto' }}>
+                            {percent !== null ? `${percent}%` : active ? '进行中' : ''}
+                            {detail ? ` · ${detail}` : ''}
+                          </span>
+                        </div>
+                        <div style={{ height: 6, background: 'var(--panel-2)', borderRadius: 999, overflow: 'hidden' }}>
+                          <div
+                            style={{
+                              height: '100%',
+                              width: `${percent !== null ? percent : active ? 15 : 0}%`,
+                              background: job.status === 'failed' ? '#ef4444' : job.status === 'succeeded' ? '#22c55e' : 'var(--accent)',
+                              transition: 'width 0.3s ease',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {job.error && <div className="err-text" style={{ marginTop: 6, fontSize: 12 }}>{job.error}</div>}
+                    {isExpanded && (
+                      <div className="log-box" style={{ maxHeight: 160, marginTop: 8 }}>
+                        {job.logs || '等待日志...'}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )

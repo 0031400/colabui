@@ -238,6 +238,7 @@ export default function AdminPanel({
           setDl={setDl}
           onDownloadModel={onDownloadModel}
           latestDlJob={latestDlJob}
+          dlJobs={jobs.filter((j) => j.type === 'download')}
           onCancelJob={onCancelJob}
           isPending={isPending}
         />
