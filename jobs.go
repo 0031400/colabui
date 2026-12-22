@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -257,28 +255,6 @@ func (jm *JobManager) finish(j *Job, status, errMsg string) {
 	cp := *j
 	jm.mu.Unlock()
 	jm.persistJobAsync(&cp)
-}
-
-func (jm *JobManager) runStreamCmd(ctx context.Context, j *Job, name string, args []string, stdinStr string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = jm.baseDir
-	if stdinStr != "" {
-		cmd.Stdin = strings.NewReader(stdinStr)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		jm.appendLog(j, sc.Text())
-	}
-	return cmd.Wait()
 }
 
 func (jm *JobManager) StartGenerate(req GenerateRequest) (*Job, error) {
