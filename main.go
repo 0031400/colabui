@@ -83,7 +83,10 @@ func main() {
 
 	colab := NewColabManager(baseDir)
 	colab.SetDB(dbStore)
+	colab.SetMasterEmail(auth.Config().MasterGoogleEmail)
 	drive := NewDriveManager(baseDir)
+	drive.SetDB(dbStore, auth.Config().MasterGoogleEmail)
+	googleAuth.SetDrive(drive)
 	tunnels := NewTunnelManager(baseDir)
 	jobs := NewJobManager(baseDir, colab, drive, tunnels, auth)
 	jobs.SetDB(dbStore)

@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -47,10 +45,11 @@ type AccountStatus struct {
 }
 
 type ColabManager struct {
-	baseDir    string
-	httpClient *http.Client
-	db         *DBStore
-	mu         sync.RWMutex
+	baseDir     string
+	httpClient  *http.Client
+	db          *DBStore
+	masterEmail string
+	mu          sync.RWMutex
 	cache      map[string]AccountStatus
 	comfyState map[string]bool // "acc/sid" -> running
 
@@ -108,7 +107,7 @@ func (c *ColabManager) IsComfyRunning(acc, sid string) bool {
 }
 
 func (c *ColabManager) getAccountEmail(ctx context.Context, acc string) string {
-	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+	if uid, alias, ok := c.resolveAccountRef(ctx, acc); ok {
 		if _, email, _, err := c.lookupDBAccountID(ctx, uid, alias); err == nil && email != "" {
 			return email
 		}
@@ -117,17 +116,7 @@ func (c *ColabManager) getAccountEmail(ctx context.Context, acc string) string {
 		}
 		return ""
 	}
-	profilePath := c.profileFilePath(acc)
-	if b, err := os.ReadFile(profilePath); err == nil {
-		var p struct {
-			Email string `json:"email"`
-		}
-		if json.Unmarshal(b, &p) == nil && p.Email != "" {
-			return p.Email
-		}
-	}
 	if tok, err := c.loadAccountToken(acc); err == nil && tok.Email != "" {
-		c.saveAccountProfile(acc, tok.Email, tok.Sub)
 		return tok.Email
 	}
 	if accessTok, err := c.getAccessToken(ctx, acc); err == nil {

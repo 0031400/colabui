@@ -41,6 +41,7 @@ type AppConfig struct {
 	GoogleClientSecret string   `json:"google_client_secret,omitempty"`
 	GoogleRedirectURI  string   `json:"google_redirect_uri,omitempty"`
 	AdminEmails        []string `json:"admin_emails,omitempty"`
+	MasterGoogleEmail  string   `json:"master_google_email,omitempty"`
 }
 
 type AuthManager struct {

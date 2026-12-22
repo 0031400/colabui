@@ -11,8 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -46,66 +44,45 @@ type pendingOAuth struct {
 	createdAt time.Time
 }
 
-func (c *ColabManager) tokenFilePath(acc string) string {
-	return filepath.Join(c.baseDir, "data", "master_colab_token.json")
-}
-
-func (c *ColabManager) profileFilePath(acc string) string {
-	return filepath.Join(c.baseDir, "data", "master_profile.json")
-}
-
 func (c *ColabManager) hasAccountToken(acc string) bool {
-	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if uid, alias, ok := c.resolveAccountRef(ctx, acc); ok {
 		return c.hasDBAccountToken(uid, alias)
-	}
-	if st, err := os.Stat(c.tokenFilePath(acc)); err == nil && st.Size() > 20 {
-		return true
 	}
 	return false
 }
 
 func (c *ColabManager) loadAccountToken(acc string) (*ColabToken, error) {
-	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if uid, alias, ok := c.resolveAccountRef(ctx, acc); ok {
 		return c.loadDBAccountToken(uid, alias)
 	}
-	p := c.tokenFilePath(acc)
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return nil, errors.New("尚未完成 OAuth 登录")
-	}
-	var tok ColabToken
-	if json.Unmarshal(b, &tok) != nil || tok.RefreshToken == "" {
-		return nil, errors.New("尚未完成 OAuth 登录")
-	}
-	if tok.ClientID == "" {
-		tok.ClientID = colabOAuthClientID
-	}
-	if tok.ClientSecret == "" {
-		tok.ClientSecret = colabOAuthClientSecret
-	}
-	if tok.TokenURI == "" {
-		tok.TokenURI = colabOAuthTokenURL
-	}
-	return &tok, nil
+	return nil, errors.New("未在数据库找到管理员谷歌账号凭据，请检查 config.json 的 master_google_email")
 }
 
 func (c *ColabManager) saveAccountToken(acc string, tok *ColabToken) error {
-	if uid, alias, ok := parseUserScopedAccount(acc); ok {
-		return c.saveDBAccountToken(uid, alias, tok)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if uid, alias, ok := c.resolveAccountRef(ctx, acc); ok {
+		db := c.getDB()
+		if db != nil {
+			b, err := json.Marshal(tok)
+			if err != nil {
+				return err
+			}
+			enc, err := db.Encrypt(string(b))
+			if err != nil {
+				return err
+			}
+			_, err = db.db.ExecContext(ctx,
+				`UPDATE google_accounts SET colab_bound=1, colab_token_enc=?, colab_updated_at=NOW() WHERE owner_user_id=? AND alias=?`,
+				enc, uid, alias)
+			return err
+		}
 	}
-	dir := filepath.Join(c.baseDir, "data")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(tok, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := c.tokenFilePath(acc) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, c.tokenFilePath(acc))
+	return errors.New("未在数据库找到管理员谷歌账号，请检查 config.json 的 master_google_email")
 }
 
 func randomURLSafe(nBytes int) string {
@@ -249,8 +226,6 @@ func (c *ColabManager) CompleteAccountOAuth(ctx context.Context, acc, code strin
 
 	if email != "" {
 		c.saveAccountProfile(acc, email, sub)
-	} else {
-		_ = os.Remove(c.profileFilePath(acc))
 	}
 
 	return c.RefreshAccount(ctx, acc), nil
@@ -275,8 +250,13 @@ func (c *ColabManager) RevokeAccountOAuth(ctx context.Context, acc string) error
 			}
 		}
 	}
-	_ = os.Remove(c.tokenFilePath(acc))
-	_ = os.Remove(c.profileFilePath(acc))
+	if uid, alias, ok := c.resolveAccountRef(ctx, acc); ok {
+		if db := c.getDB(); db != nil {
+			_, _ = db.db.ExecContext(ctx,
+				`UPDATE google_accounts SET colab_bound=0, colab_token_enc=NULL, colab_updated_at=NULL WHERE owner_user_id=? AND alias=?`,
+				uid, alias)
+		}
+	}
 
 	c.mu.Lock()
 	delete(c.cache, acc)
@@ -397,13 +377,13 @@ func (c *ColabManager) saveAccountProfile(acc, email, sub string) {
 	if email == "" {
 		return
 	}
-	p := c.profileFilePath(acc)
-	_ = os.MkdirAll(filepath.Dir(p), 0o700)
-	data := map[string]string{"email": email}
-	if sub != "" {
-		data["sub"] = sub
-	}
-	if b, err := json.MarshalIndent(data, "", "  "); err == nil {
-		_ = os.WriteFile(p, b, 0o600)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if uid, alias, ok := c.resolveAccountRef(ctx, acc); ok {
+		if db := c.getDB(); db != nil {
+			_, _ = db.db.ExecContext(ctx,
+				`UPDATE google_accounts SET email=? WHERE owner_user_id=? AND alias=?`,
+				email, uid, alias)
+		}
 	}
 }

@@ -43,6 +43,39 @@ func (c *ColabManager) SetDB(db *DBStore) {
 	c.mu.Unlock()
 }
 
+func (c *ColabManager) SetMasterEmail(email string) {
+	c.mu.Lock()
+	c.masterEmail = strings.TrimSpace(email)
+	c.mu.Unlock()
+}
+
+func (c *ColabManager) getMasterEmail() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.masterEmail
+}
+
+// resolveAccountRef resolves either a "u<uid>_<alias>" account or the single master admin account ("acc1"/"master") to (uid, alias) in MySQL.
+func (c *ColabManager) resolveAccountRef(ctx context.Context, acc string) (int64, string, bool) {
+	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+		return uid, alias, true
+	}
+	db := c.getDB()
+	email := c.getMasterEmail()
+	if db == nil || email == "" {
+		return 0, "", false
+	}
+	var uid int64
+	var alias string
+	err := db.db.QueryRowContext(ctx,
+		`SELECT owner_user_id, alias FROM google_accounts WHERE LOWER(email)=LOWER(?) ORDER BY is_primary DESC, id ASC LIMIT 1`,
+		email).Scan(&uid, &alias)
+	if err != nil {
+		return 0, "", false
+	}
+	return uid, alias, true
+}
+
 func (c *ColabManager) getDB() *DBStore {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -14,10 +14,14 @@ import (
 )
 
 type DriveManager struct {
-	baseDir  string
-	cacheDir string
+	baseDir     string
+	cacheDir    string
+	httpClient  *http.Client
+	db          *DBStore
+	masterEmail string
 
 	mu            sync.RWMutex
+	tokMu         sync.Mutex
 	quotaCache    json.RawMessage
 	modelsCache   json.RawMessage
 	outputsCache  json.RawMessage
@@ -34,21 +38,9 @@ func NewDriveManager(baseDir string) *DriveManager {
 	return &DriveManager{
 		baseDir:       baseDir,
 		cacheDir:      cacheDir,
+		httpClient:    &http.Client{Timeout: 60 * time.Second},
 		outputFolders: make(map[string]string),
 	}
-}
-
-func (d *DriveManager) runDriveAPI(ctx context.Context, args ...string) ([]byte, error) {
-	py := filepath.Join(d.baseDir, ".venv", "bin", "python")
-	script := filepath.Join(d.baseDir, "drive_api.py")
-	cmdArgs := append([]string{script}, args...)
-	cmd := exec.CommandContext(ctx, py, cmdArgs...)
-	cmd.Dir = d.baseDir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, errors.New(strings.TrimSpace(string(out)))
-	}
-	return out, nil
 }
 
 func (d *DriveManager) InvalidateModels() {
@@ -76,7 +68,7 @@ func (d *DriveManager) Quota(ctx context.Context, force bool) (json.RawMessage, 
 	}
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "quota")
+	b, err := d.fetchQuota(c)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +90,7 @@ func (d *DriveManager) Models(ctx context.Context, force bool) (json.RawMessage,
 	}
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "models")
+	b, err := d.fetchModels(c)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +111,7 @@ func (d *DriveManager) RenameFile(ctx context.Context, fileID, newName string) (
 	}
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "rename", fileID, newName)
+	b, err := d.renameDriveFile(c, fileID, newName)
 	if err == nil {
 		d.InvalidateModels()
 	}
@@ -132,7 +124,7 @@ func (d *DriveManager) MoveModel(ctx context.Context, fileID, category string) (
 	}
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "move", fileID, strings.TrimSpace(category))
+	b, err := d.moveDriveModel(c, fileID, strings.TrimSpace(category))
 	if err == nil {
 		d.InvalidateModels()
 	}
@@ -145,7 +137,7 @@ func (d *DriveManager) DeleteFile(ctx context.Context, fileID string) (json.RawM
 	}
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "delete", fileID)
+	b, err := d.deleteDriveFile(c, fileID)
 	if err == nil {
 		_ = os.Remove(filepath.Join(d.cacheDir, fileID))
 		d.InvalidateModels()
@@ -164,7 +156,7 @@ func (d *DriveManager) Outputs(ctx context.Context, force bool) (json.RawMessage
 	}
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "outputs")
+	b, err := d.fetchOutputs(c)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +177,7 @@ func (d *DriveManager) CachedFile(ctx context.Context, fileID string) (string, e
 	}
 	c, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	if _, err := d.runDriveAPI(c, "download", fileID, dst); err != nil {
+	if err := d.downloadDriveFile(c, fileID, dst); err != nil {
 		return "", err
 	}
 	return dst, nil
@@ -202,22 +194,14 @@ type DriveTokenInfo struct {
 func (d *DriveManager) AccessTokenAndComfyZip(ctx context.Context) (*DriveTokenInfo, error) {
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "token")
+	info, err := d.fetchTokenInfo(c)
 	if err != nil {
-		return nil, err
-	}
-	var info DriveTokenInfo
-	if err := json.Unmarshal(b, &info); err != nil {
 		return nil, err
 	}
 	if info.AccessToken == "" {
 		return nil, errors.New("获取 Drive access_token 失败")
 	}
-	d.mu.Lock()
-	d.accessToken = info.AccessToken
-	d.tokenExpiry = time.Now().Add(40 * time.Minute)
-	d.mu.Unlock()
-	return &info, nil
+	return info, nil
 }
 
 type OutputUploadTarget struct {
@@ -259,12 +243,8 @@ func (d *DriveManager) EnsureOutputTarget(ctx context.Context, subdir string, fo
 
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "output_folder", day, cleanSub)
+	out, err := d.ensureOutputFolder(c, day, cleanSub)
 	if err != nil {
-		return nil, err
-	}
-	var out OutputUploadTarget
-	if err := json.Unmarshal(b, &out); err != nil {
 		return nil, err
 	}
 	if out.AccessToken == "" || out.FolderID == "" {
@@ -272,10 +252,8 @@ func (d *DriveManager) EnsureOutputTarget(ctx context.Context, subdir string, fo
 	}
 	d.mu.Lock()
 	d.outputFolders[cacheKey] = out.FolderID
-	d.accessToken = out.AccessToken
-	d.tokenExpiry = time.Now().Add(40 * time.Minute)
 	d.mu.Unlock()
-	return &out, nil
+	return out, nil
 }
 
 type WorkflowFileEntry struct {
@@ -301,15 +279,7 @@ type WorkflowTargetResp struct {
 func (d *DriveManager) ListWorkflowsForAgent(ctx context.Context) (*WorkflowListResp, error) {
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "workflows_list")
-	if err != nil {
-		return nil, err
-	}
-	var out WorkflowListResp
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return d.fetchWorkflowsList(c)
 }
 
 func (d *DriveManager) WorkflowUploadTarget(ctx context.Context, relPath string) (*WorkflowTargetResp, error) {
@@ -319,15 +289,7 @@ func (d *DriveManager) WorkflowUploadTarget(ctx context.Context, relPath string)
 	}
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "workflow_target", relPath)
-	if err != nil {
-		return nil, err
-	}
-	var out WorkflowTargetResp
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return d.ensureWorkflowTarget(c, relPath)
 }
 
 type PluginFileEntry struct {
@@ -346,15 +308,7 @@ type PluginListResp struct {
 func (d *DriveManager) ListPluginsForAgent(ctx context.Context) (*PluginListResp, error) {
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "plugins_list")
-	if err != nil {
-		return nil, err
-	}
-	var out PluginListResp
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return d.fetchPluginsList(c)
 }
 
 func (d *DriveManager) PluginUploadTarget(ctx context.Context, name string) (*WorkflowTargetResp, error) {
@@ -364,15 +318,7 @@ func (d *DriveManager) PluginUploadTarget(ctx context.Context, name string) (*Wo
 	}
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "plugin_target", name)
-	if err != nil {
-		return nil, err
-	}
-	var out WorkflowTargetResp
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return d.ensurePluginTarget(c, name)
 }
 
 type ModelTargetResp struct {
@@ -391,15 +337,7 @@ func (d *DriveManager) ModelUploadTarget(ctx context.Context, category, filename
 	}
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "model_target", category, filename)
-	if err != nil {
-		return nil, err
-	}
-	var out ModelTargetResp
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return d.ensureModelTarget(c, category, filename)
 }
 
 // FindModelFile locates a model's Drive file ID and size by category & filename from Drive cache (refreshing if empty).
@@ -441,15 +379,7 @@ type WhisperAssetsResp struct {
 func (d *DriveManager) WhisperAssetsForAgent(ctx context.Context) (*WhisperAssetsResp, error) {
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "whisper_list")
-	if err != nil {
-		return nil, err
-	}
-	var out WhisperAssetsResp
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return d.fetchWhisperAssets(c)
 }
 
 type WhisperTargetResp struct {
@@ -468,13 +398,5 @@ func (d *DriveManager) WhisperUploadTarget(ctx context.Context, subdir, filename
 	}
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	b, err := d.runDriveAPI(c, "whisper_target", subdir, filename)
-	if err != nil {
-		return nil, err
-	}
-	var out WhisperTargetResp
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return d.ensureWhisperTarget(c, subdir, filename)
 }

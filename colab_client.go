@@ -10,8 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -141,44 +139,27 @@ func mapAssignmentHardware(acc string, variant string) string {
 	return acc
 }
 
-func (c *ColabManager) sessionsFilePath(acc string) string {
-	return filepath.Join(c.baseDir, "data", "master_colab_sessions.json")
-}
-
 func (c *ColabManager) loadLocalSessions(acc string) map[string]*LocalSessionRecord {
 	c.sessMu.Lock()
 	defer c.sessMu.Unlock()
 
-	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if uid, alias, ok := c.resolveAccountRef(ctx, acc); ok {
 		return c.loadDBSessions(uid, alias)
 	}
-
-	res := make(map[string]*LocalSessionRecord)
-	p := c.sessionsFilePath(acc)
-	if b, err := os.ReadFile(p); err == nil {
-		_ = json.Unmarshal(b, &res)
-	}
-	return res
+	return make(map[string]*LocalSessionRecord)
 }
 
 func (c *ColabManager) saveLocalSessions(acc string, data map[string]*LocalSessionRecord) {
 	c.sessMu.Lock()
 	defer c.sessMu.Unlock()
 
-	if uid, alias, ok := parseUserScopedAccount(acc); ok {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if uid, alias, ok := c.resolveAccountRef(ctx, acc); ok {
 		c.saveDBSessions(uid, alias, data)
 		return
-	}
-
-	dir := filepath.Join(c.baseDir, "data")
-	_ = os.MkdirAll(dir, 0o700)
-	b, err := json.MarshalIndent(data, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := c.sessionsFilePath(acc) + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, c.sessionsFilePath(acc))
 	}
 }
 

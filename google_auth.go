@@ -12,8 +12,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -35,9 +33,16 @@ type pendingGoogleLogin struct {
 type GoogleAuthHandler struct {
 	auth       *AuthManager
 	db         *DBStore
+	drive      *DriveManager
 	httpClient *http.Client
 	mu         sync.Mutex
 	states     map[string]*pendingGoogleLogin
+}
+
+func (g *GoogleAuthHandler) SetDrive(d *DriveManager) {
+	g.mu.Lock()
+	g.drive = d
+	g.mu.Unlock()
 }
 
 func NewGoogleAuthHandler(auth *AuthManager, db *DBStore) *GoogleAuthHandler {
@@ -321,7 +326,7 @@ func (g *GoogleAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Mode 3: Admin re-authorization of Master Drive (acc1/drive_token.json)
+	// Mode 3: Admin re-authorization of Master Drive (stored encrypted in MySQL google_accounts)
 	if pend.mode == "bind_master_drive" {
 		if _, ok := g.auth.CurrentLocalAdmin(r); !ok {
 			writeAuthErrorHTML(w, http.StatusUnauthorized, "登录态已过期", "请先登录 /admin 后再授权内置主 Drive。")
@@ -331,24 +336,27 @@ func (g *GoogleAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Reques
 			writeAuthErrorHTML(w, http.StatusBadRequest, "未获取到 Refresh Token", "请确保勾选授权并允许离线访问。")
 			return
 		}
-		exp := time.Now().UTC().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
-		pyCreds := map[string]any{
-			"token":         tokResp.AccessToken,
-			"refresh_token": tokResp.RefreshToken,
-			"token_uri":     colabOAuthTokenURL,
-			"client_id":     strings.TrimSpace(cfg.GoogleClientID),
-			"client_secret": strings.TrimSpace(cfg.GoogleClientSecret),
-			"scopes":        []string{"https://www.googleapis.com/auth/drive"},
-			"expiry":        exp.Format("2006-01-02T15:04:05Z"),
-		}
-		b, _ := json.MarshalIndent(pyCreds, "", "  ")
-		tokenPath := filepath.Join(filepath.Dir(g.auth.cfgPath), "data", "master_drive_token.json")
-		_ = os.MkdirAll(filepath.Dir(tokenPath), 0o700)
-		if err := os.WriteFile(tokenPath, b, 0o600); err != nil {
-			writeAuthErrorHTML(w, http.StatusInternalServerError, "写入主仓凭据失败", err.Error())
+		if g.drive == nil {
+			writeAuthErrorHTML(w, http.StatusInternalServerError, "主网盘模块未就绪", "DriveManager 未初始化。")
 			return
 		}
-		log.Printf("[auth] admin refreshed Master Drive token (data/master_drive_token.json) for %s", profile.Email)
+		exp := time.Now().UTC().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
+		tok := &ColabToken{
+			AccessToken:  tokResp.AccessToken,
+			RefreshToken: tokResp.RefreshToken,
+			TokenURI:     colabOAuthTokenURL,
+			ClientID:     strings.TrimSpace(cfg.GoogleClientID),
+			ClientSecret: strings.TrimSpace(cfg.GoogleClientSecret),
+			Scopes:       []string{"https://www.googleapis.com/auth/drive"},
+			Expiry:       exp,
+			Email:        profile.Email,
+			Sub:          profile.Sub,
+		}
+		if err := g.drive.SaveMasterDriveToken(r.Context(), profile.Email, tok); err != nil {
+			writeAuthErrorHTML(w, http.StatusBadRequest, "写入主仓凭据失败", err.Error())
+			return
+		}
+		log.Printf("[auth] admin refreshed Master Drive token in MySQL for %s", profile.Email)
 		http.Redirect(w, r, "/admin?master_drive=ok", http.StatusFound)
 		return
 	}
