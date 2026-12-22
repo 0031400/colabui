@@ -16,7 +16,8 @@ import (
 
 type Job struct {
 	ID         string `json:"id"`
-	Type       string `json:"type"` // "generate" | "download"
+	UserID     int64  `json:"user_id,omitempty"`
+	Type       string `json:"type"` // "generate" | "download" | "comfy_start"
 	Account    string `json:"account"`
 	Hardware   string `json:"hardware"`
 	Status     string `json:"status"` // "running" | "succeeded" | "failed"
@@ -56,6 +57,7 @@ type JobManager struct {
 	drive         *DriveManager
 	tunnels       *TunnelManager
 	auth          *AuthManager
+	db            *DBStore
 	mu            sync.RWMutex
 	jobs          []*Job
 	cancels       map[string]context.CancelFunc
@@ -86,12 +88,71 @@ func NewJobManager(baseDir string, colab *ColabManager, drive *DriveManager, tun
 	return jm
 }
 
-func (jm *JobManager) saveLocked() {
-	if len(jm.jobs) > 50 {
-		jm.jobs = jm.jobs[:50]
+func (jm *JobManager) SetDB(db *DBStore) {
+	jm.mu.Lock()
+	jm.db = db
+	jm.mu.Unlock()
+	if db == nil {
+		return
 	}
-	if b, err := json.MarshalIndent(jm.jobs, "", "  "); err == nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dbJobs, err := db.LoadJobsFromDB(ctx, 200)
+	if err != nil || len(dbJobs) == 0 {
+		return
+	}
+	jm.mu.Lock()
+	seen := make(map[string]bool, len(jm.jobs))
+	for _, j := range jm.jobs {
+		seen[j.ID] = true
+	}
+	for _, j := range dbJobs {
+		if !seen[j.ID] {
+			jm.jobs = append(jm.jobs, j)
+		}
+	}
+	jm.mu.Unlock()
+}
+
+func (jm *JobManager) persistJobAsync(j *Job) {
+	if jm.db == nil || j == nil || j.UserID <= 0 {
+		return
+	}
+	cp := *j
+	finished := cp.Status == "succeeded" || cp.Status == "failed" || cp.Status == "canceled"
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		_ = jm.db.UpsertTaskSnapshot(ctx, cp.ID, cp.UserID, cp.Type, cp.Status, cp.Summary, &cp, cp.Error, finished)
+	}()
+}
+
+func (jm *JobManager) saveLocked() {
+	var legacy []*Job
+	var toPersist []*Job
+	for _, j := range jm.jobs {
+		if j.UserID == 0 {
+			j.UserID = extractAccountOwner(j.Account)
+		}
+		if j.UserID > 0 {
+			cp := *j
+			toPersist = append(toPersist, &cp)
+		} else {
+			legacy = append(legacy, j)
+		}
+	}
+	if len(jm.jobs) > 250 {
+		jm.jobs = jm.jobs[:250]
+	}
+	if len(legacy) > 50 {
+		legacy = legacy[:50]
+	}
+	if b, err := json.MarshalIndent(legacy, "", "  "); err == nil {
 		_ = os.WriteFile(filepath.Join(jm.baseDir, "jobs.json"), b, 0600)
+	}
+	if jm.db != nil && len(toPersist) > 0 {
+		// Persist the most recent user job (head of list) or any recently mutated entry
+		jm.persistJobAsync(toPersist[0])
 	}
 }
 
@@ -100,6 +161,19 @@ func (jm *JobManager) List() []*Job {
 	defer jm.mu.RUnlock()
 	out := make([]*Job, len(jm.jobs))
 	copy(out, jm.jobs)
+	return out
+}
+
+func (jm *JobManager) ListForUser(uid int64) []*Job {
+	jm.mu.RLock()
+	defer jm.mu.RUnlock()
+	out := make([]*Job, 0)
+	for _, j := range jm.jobs {
+		if j.UserID == uid {
+			cp := *j
+			out = append(out, &cp)
+		}
+	}
 	return out
 }
 
@@ -163,6 +237,7 @@ func (jm *JobManager) Cancel(id string) (*Job, error) {
 	jm.saveLocked()
 	cp := *target
 	jm.mu.Unlock()
+	jm.persistJobAsync(&cp)
 
 	if cancel != nil {
 		cancel()
@@ -179,7 +254,9 @@ func (jm *JobManager) finish(j *Job, status, errMsg string) {
 		j.FinishedAt = time.Now().Format(time.RFC3339)
 	}
 	jm.saveLocked()
+	cp := *j
 	jm.mu.Unlock()
+	jm.persistJobAsync(&cp)
 }
 
 func (jm *JobManager) runStreamCmd(ctx context.Context, j *Job, name string, args []string, stdinStr string) error {

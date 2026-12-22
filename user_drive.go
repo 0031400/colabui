@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"path"
 	"strconv"
@@ -306,4 +309,75 @@ func (h *UserAccountHandler) UserWorkflowUploadTarget(ctx context.Context, uid i
 		FileID:      existingID,
 		Name:        name,
 	}, nil
+}
+
+func (h *UserAccountHandler) uploadTextToDriveFolder(ctx context.Context, accessToken, folderID, filename, content string) error {
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+
+	metaHeader := make(textproto.MIMEHeader)
+	metaHeader.Set("Content-Type", "application/json; charset=UTF-8")
+	mp, err := mw.CreatePart(metaHeader)
+	if err != nil {
+		return err
+	}
+	metaJSON, _ := json.Marshal(map[string]any{
+		"name":    filename,
+		"parents": []string{folderID},
+	})
+	_, _ = mp.Write(metaJSON)
+
+	fileHeader := make(textproto.MIMEHeader)
+	fileHeader.Set("Content-Type", "text/plain; charset=UTF-8")
+	fp, err := mw.CreatePart(fileHeader)
+	if err != nil {
+		return err
+	}
+	_, _ = fp.Write([]byte(content))
+	_ = mw.Close()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		"https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", &body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Content-Type", "multipart/related; boundary="+mw.Boundary())
+
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("Drive upload failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
+}
+
+// UploadUserTranscript archives Whisper .txt and .srt transcripts to <user_root>/<transcripts_subpath>/<YYYY-MM-DD>/.
+func (h *UserAccountHandler) UploadUserTranscript(ctx context.Context, uid int64, title, txt, srt string) error {
+	tok, st, err := h.getUserDriveContext(ctx, uid)
+	if err != nil {
+		return err
+	}
+	day := time.Now().Format("2006-01-02")
+	subPath := sanitizeDriveSubpath(st.TranscriptsSubpath, "transcripts") + "/" + day
+	folderID, err := h.ensureNestedPath(ctx, tok, st.RootFolderID, subPath)
+	if err != nil {
+		return err
+	}
+	base := sanitizeWhisperFilename(title)
+	if txt != "" {
+		if err := h.uploadTextToDriveFolder(ctx, tok, folderID, base+".txt", txt); err != nil {
+			return err
+		}
+	}
+	if srt != "" {
+		if err := h.uploadTextToDriveFolder(ctx, tok, folderID, base+".srt", srt); err != nil {
+			return err
+		}
+	}
+	return nil
 }

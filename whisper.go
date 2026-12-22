@@ -21,6 +21,7 @@ var validWhisperIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type WhisperTask struct {
 	ID            string  `json:"id"`
+	UserID        int64   `json:"user_id,omitempty"`
 	Title         string  `json:"title"`
 	SourceType    string  `json:"source_type"` // upload | url | setup
 	SourceValue   string  `json:"source_value"`
@@ -50,6 +51,7 @@ type WhisperTask struct {
 
 type WhisperTranscriptMeta struct {
 	ID           string  `json:"id"`
+	UserID       int64   `json:"user_id,omitempty"`
 	Title        string  `json:"title"`
 	SourceType   string  `json:"source_type"`
 	SourceValue  string  `json:"source_value"`
@@ -73,6 +75,8 @@ type WhisperManager struct {
 	biliCookiePath string
 	tunnels       *TunnelManager
 	auth          *AuthManager
+	db            *DBStore
+	userAccounts  *UserAccountHandler
 
 	mu      sync.RWMutex
 	tasks   map[string]*WhisperTask
@@ -124,10 +128,51 @@ func (wm *WhisperManager) loadTasks() {
 	}
 }
 
+func (wm *WhisperManager) SetMultiUser(db *DBStore, ua *UserAccountHandler) {
+	wm.mu.Lock()
+	wm.db = db
+	wm.userAccounts = ua
+	wm.mu.Unlock()
+	if db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	list, err := db.LoadWhisperTasksFromDB(ctx, 300)
+	if err != nil || len(list) == 0 {
+		return
+	}
+	wm.mu.Lock()
+	for _, t := range list {
+		if _, exists := wm.tasks[t.ID]; !exists {
+			wm.tasks[t.ID] = t
+		}
+	}
+	wm.mu.Unlock()
+}
+
+func (wm *WhisperManager) persistTaskAsync(t *WhisperTask) {
+	if wm.db == nil || t == nil || t.UserID <= 0 {
+		return
+	}
+	cp := *t
+	finished := cp.Status == "completed" || cp.Status == "failed" || cp.Status == "canceled"
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		_ = wm.db.UpsertTaskSnapshot(ctx, cp.ID, cp.UserID, "whisper", cp.Status, strings.TrimSpace(cp.Title), &cp, cp.Error, finished)
+	}()
+}
+
 func (wm *WhisperManager) saveTasksLocked() {
 	list := make([]*WhisperTask, 0, len(wm.tasks))
 	for _, t := range wm.tasks {
-		list = append(list, t)
+		if t.UserID == 0 {
+			t.UserID = extractAccountOwner(t.Account)
+		}
+		if t.UserID == 0 {
+			list = append(list, t)
+		}
 	}
 	sort.Slice(list, func(i, j int) bool {
 		return list[i].CreatedAt > list[j].CreatedAt
@@ -166,11 +211,14 @@ func (wm *WhisperManager) resolveUploadPath(id, filename string) string {
 	return filepath.Join(wm.uploadDir, id+"_"+sanitizeWhisperFilename(filename))
 }
 
-func (wm *WhisperManager) ListTasks() []*WhisperTask {
+func (wm *WhisperManager) ListTasksForUser(uid int64) []*WhisperTask {
 	wm.mu.RLock()
 	defer wm.mu.RUnlock()
 	out := make([]*WhisperTask, 0, len(wm.tasks))
 	for _, t := range wm.tasks {
+		if uid > 0 && t.UserID != uid {
+			continue
+		}
 		cp := *t
 		out = append(out, &cp)
 	}
@@ -178,6 +226,10 @@ func (wm *WhisperManager) ListTasks() []*WhisperTask {
 		return out[i].CreatedAt > out[j].CreatedAt
 	})
 	return out
+}
+
+func (wm *WhisperManager) ListTasks() []*WhisperTask {
+	return wm.ListTasksForUser(0)
 }
 
 func (wm *WhisperManager) GetTask(id string) (*WhisperTask, bool) {
@@ -215,10 +267,15 @@ func (wm *WhisperManager) CreateTask(task *WhisperTask) error {
 	task.CreatedAt = now
 	task.UpdatedAt = now
 
+	if task.UserID == 0 {
+		task.UserID = extractAccountOwner(task.Account)
+	}
 	wm.mu.Lock()
 	wm.tasks[task.ID] = task
 	wm.saveTasksLocked()
+	cp := *task
 	wm.mu.Unlock()
+	wm.persistTaskAsync(&cp)
 
 	go wm.runTask(task.ID)
 	return nil
@@ -367,6 +424,7 @@ func (wm *WhisperManager) runTask(id string) {
 
 func (wm *WhisperManager) finishTask(id, status, errMsg string) {
 	wm.mu.Lock()
+	var cp *WhisperTask
 	if cur, exists := wm.tasks[id]; exists {
 		cur.Status = status
 		if status == "failed" {
@@ -377,8 +435,13 @@ func (wm *WhisperManager) finishTask(id, status, errMsg string) {
 		}
 		cur.UpdatedAt = time.Now().Format(time.RFC3339)
 		wm.saveTasksLocked()
+		c := *cur
+		cp = &c
 	}
 	wm.mu.Unlock()
+	if cp != nil {
+		wm.persistTaskAsync(cp)
+	}
 }
 
 func (wm *WhisperManager) CancelTask(id string) error {
@@ -397,7 +460,9 @@ func (wm *WhisperManager) CancelTask(id string) error {
 	t.UpdatedAt = time.Now().Format(time.RFC3339)
 	cancel := wm.cancels[id]
 	wm.saveTasksLocked()
+	cp := *t
 	wm.mu.Unlock()
+	wm.persistTaskAsync(&cp)
 	if cancel != nil {
 		cancel()
 	}
@@ -433,10 +498,16 @@ func (wm *WhisperManager) SaveResult(id string, title, txt, srt, detectedLang st
 		SrtBytes:     int64(len(srt)),
 		CreatedAt:    time.Now().Format(time.RFC3339),
 	}
+	var (
+		cpTask   *WhisperTask
+		ownerUID int64
+		ua       *UserAccountHandler
+	)
 	if t != nil {
 		if meta.Title == "" {
 			meta.Title = t.Title
 		}
+		meta.UserID = t.UserID
 		meta.SourceType = t.SourceType
 		meta.SourceValue = t.SourceValue
 		meta.Account = t.Account
@@ -452,17 +523,36 @@ func (wm *WhisperManager) SaveResult(id string, title, txt, srt, detectedLang st
 		t.Pct = 100
 		t.UpdatedAt = meta.CreatedAt
 		wm.saveTasksLocked()
+		c := *t
+		cpTask = &c
+		ownerUID = t.UserID
+		ua = wm.userAccounts
 	}
 	if meta.Title == "" {
 		meta.Title = id
 	}
 	wm.mu.Unlock()
 
+	if cpTask != nil {
+		wm.persistTaskAsync(cpTask)
+	}
+	if ownerUID > 0 && ua != nil {
+		go func(uid int64, tTitle, tTxt, tSrt string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			if err := ua.UploadUserTranscript(ctx, uid, tTitle, tTxt, tSrt); err != nil {
+				log.Printf("[whisper] personal Drive transcript sync skipped/failed (uid=%d): %v", uid, err)
+			} else {
+				log.Printf("[whisper] synced transcript %q to user %d personal Drive", tTitle, uid)
+			}
+		}(ownerUID, meta.Title, txt, srt)
+	}
+
 	b, _ := json.MarshalIndent(meta, "", "  ")
 	return os.WriteFile(filepath.Join(dir, "meta.json"), b, 0o644)
 }
 
-func (wm *WhisperManager) ListTranscripts() []WhisperTranscriptMeta {
+func (wm *WhisperManager) ListTranscriptsForUser(uid int64) []WhisperTranscriptMeta {
 	entries, err := os.ReadDir(wm.transcriptDir)
 	if err != nil {
 		return []WhisperTranscriptMeta{}
@@ -478,6 +568,12 @@ func (wm *WhisperManager) ListTranscripts() []WhisperTranscriptMeta {
 		}
 		var m WhisperTranscriptMeta
 		if json.Unmarshal(b, &m) == nil {
+			if m.UserID == 0 {
+				m.UserID = extractAccountOwner(m.Account)
+			}
+			if uid > 0 && m.UserID != uid {
+				continue
+			}
 			out = append(out, m)
 		}
 	}
@@ -488,6 +584,28 @@ func (wm *WhisperManager) ListTranscripts() []WhisperTranscriptMeta {
 		out = []WhisperTranscriptMeta{}
 	}
 	return out
+}
+
+func (wm *WhisperManager) ListTranscripts() []WhisperTranscriptMeta {
+	return wm.ListTranscriptsForUser(0)
+}
+
+func (wm *WhisperManager) TranscriptOwner(id string) int64 {
+	if !validWhisperIDRe.MatchString(id) {
+		return 0
+	}
+	b, err := os.ReadFile(filepath.Join(wm.transcriptDir, id, "meta.json"))
+	if err != nil {
+		return 0
+	}
+	var m WhisperTranscriptMeta
+	if json.Unmarshal(b, &m) != nil {
+		return 0
+	}
+	if m.UserID > 0 {
+		return m.UserID
+	}
+	return extractAccountOwner(m.Account)
 }
 
 func (wm *WhisperManager) ReadTranscript(id, format string) (string, string, error) {
@@ -548,6 +666,19 @@ func normalizeBiliCookieToNetscape(raw string) string {
 }
 
 func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
+	canAccessAcc := func(r *http.Request, acc string) bool {
+		if u, ok := wm.auth.CurrentGoogleUser(r); ok {
+			return UserOwnsAccount(u.ID, acc)
+		}
+		return true
+	}
+	isAdmin := func(r *http.Request) bool {
+		if u, ok := wm.auth.CurrentGoogleUser(r); ok {
+			return u.Role == "admin"
+		}
+		return true
+	}
+
 	// Bilibili cookie management (never echoes plaintext back to browser)
 	mux.HandleFunc("GET /api/whisper/bili-cookie", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		st, err := os.Stat(wm.biliCookiePath)
@@ -562,6 +693,10 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 	}))
 
 	mux.HandleFunc("POST /api/whisper/bili-cookie", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if !isAdmin(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可修改全局 B 站 Cookie"})
+			return
+		}
 		var req struct {
 			Cookie string `json:"cookie"`
 		}
@@ -597,6 +732,10 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 	})
 	// Web API
 	mux.HandleFunc("GET /api/whisper/tasks", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if u, ok := wm.auth.CurrentGoogleUser(r); ok {
+			writeJSON(w, http.StatusOK, map[string]any{"tasks": wm.ListTasksForUser(u.ID)})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"tasks": wm.ListTasks()})
 	}))
 
@@ -617,6 +756,10 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 		sid := strings.TrimSpace(r.FormValue("sid"))
 		if acc == "" || sid == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请选择在线的 Colab 会话"})
+			return
+		}
+		if !canAccessAcc(r, acc) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权操作该账号"})
 			return
 		}
 
@@ -685,6 +828,10 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请选择在线的 Colab 会话"})
 			return
 		}
+		if !canAccessAcc(r, strings.TrimSpace(req.Account)) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权操作该账号"})
+			return
+		}
 		vad := true
 		if req.VADFilter != nil {
 			vad = *req.VADFilter
@@ -711,7 +858,15 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 	}))
 
 	mux.HandleFunc("POST /api/whisper/tasks/{id}/cancel", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-		if err := wm.CancelTask(r.PathValue("id")); err != nil {
+		id := r.PathValue("id")
+		if u, ok := wm.auth.CurrentGoogleUser(r); ok {
+			t, exists := wm.GetTask(id)
+			if !exists || t.UserID != u.ID {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权取消该任务"})
+				return
+			}
+		}
+		if err := wm.CancelTask(id); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -721,6 +876,10 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/whisper/session/{acc}/{sid}/setup", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		acc := strings.TrimSpace(r.PathValue("acc"))
 		sid := strings.TrimSpace(r.PathValue("sid"))
+		if !canAccessAcc(r, acc) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权操作该账号"})
+			return
+		}
 		var req struct {
 			InstallDeps bool   `json:"install_deps"`
 			Model       string `json:"model"`
@@ -760,15 +919,24 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 	}))
 
 	mux.HandleFunc("GET /api/whisper/transcripts", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if u, ok := wm.auth.CurrentGoogleUser(r); ok {
+			writeJSON(w, http.StatusOK, map[string]any{"transcripts": wm.ListTranscriptsForUser(u.ID)})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"transcripts": wm.ListTranscripts()})
 	}))
 
 	mux.HandleFunc("GET /api/whisper/transcripts/{id}", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if u, ok := wm.auth.CurrentGoogleUser(r); ok && wm.TranscriptOwner(id) != u.ID {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权访问该转写结果"})
+			return
+		}
 		format := r.URL.Query().Get("format")
 		if format != "srt" {
 			format = "txt"
 		}
-		title, content, err := wm.ReadTranscript(r.PathValue("id"), format)
+		title, content, err := wm.ReadTranscript(id, format)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到转写结果"})
 			return
@@ -784,7 +952,12 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 	}))
 
 	mux.HandleFunc("DELETE /api/whisper/transcripts/{id}", wm.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-		if err := wm.DeleteTranscript(r.PathValue("id")); err != nil {
+		id := r.PathValue("id")
+		if u, ok := wm.auth.CurrentGoogleUser(r); ok && wm.TranscriptOwner(id) != u.ID {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权删除该转写结果"})
+			return
+		}
+		if err := wm.DeleteTranscript(id); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}

@@ -68,8 +68,10 @@ func main() {
 	drive := NewDriveManager(baseDir)
 	tunnels := NewTunnelManager(baseDir)
 	jobs := NewJobManager(baseDir, colab, drive, tunnels, auth)
+	jobs.SetDB(dbStore)
 	syncQueue := NewSyncQueueManager(drive, tunnels)
 	whisper := NewWhisperManager(baseDir, tunnels, auth)
+	whisper.SetMultiUser(dbStore, userAccounts)
 	keepalive := NewKeepaliveManager(baseDir, colab, 4*time.Minute)
 	keepalive.Start()
 	defer keepalive.Stop()
@@ -270,8 +272,13 @@ func main() {
 		})
 	}))
 	mux.HandleFunc("POST /api/agent/whisper/upload-target", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+		key, ok := tunnels.VerifyAgentRequest(r)
+		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if _, _, isUser := parseUserScopedAccount(agentKeyAccount(key)); isUser {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "普通用户会话仅可读取公共 Whisper 模型/Wheels，不可回传主仓"})
 			return
 		}
 		var req struct {
@@ -1010,7 +1017,14 @@ func main() {
 	}))
 
 	mux.HandleFunc("GET /api/sync/tasks", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, syncQueue.List())
+		all := syncQueue.List()
+		out := make([]*SyncTask, 0, len(all))
+		for _, t := range all {
+			if canAccessAccount(r, t.Account) {
+				out = append(out, t)
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
 	}))
 
 	mux.HandleFunc("POST /api/sync/enqueue", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -1201,7 +1215,12 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /api/sync/tasks/{id}/cancel", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-		if err := syncQueue.Cancel(r.PathValue("id")); err != nil {
+		id := r.PathValue("id")
+		if t := syncQueue.Get(id); t != nil && !canAccessAccount(r, t.Account) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权取消该同步任务"})
+			return
+		}
+		if err := syncQueue.Cancel(id); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -1209,7 +1228,9 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /api/sync/tasks/clear", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-		syncQueue.ClearFinished()
+		syncQueue.ClearFinishedMatching(func(acc string) bool {
+			return canAccessAccount(r, acc)
+		})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
@@ -1396,6 +1417,10 @@ func main() {
 
 	// Jobs routes
 	mux.HandleFunc("GET /api/jobs", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			writeJSON(w, http.StatusOK, jobs.ListForUser(u.ID))
+			return
+		}
 		writeJSON(w, http.StatusOK, jobs.List())
 	}))
 
@@ -1405,11 +1430,23 @@ func main() {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
 			return
 		}
+		if u, ok := auth.CurrentGoogleUser(r); ok && j.UserID != u.ID {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权查看该任务"})
+			return
+		}
 		writeJSON(w, http.StatusOK, j)
 	}))
 
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-		j, err := jobs.Cancel(r.PathValue("id"))
+		id := r.PathValue("id")
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			j := jobs.Get(id)
+			if j == nil || j.UserID != u.ID {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权取消该任务"})
+				return
+			}
+		}
+		j, err := jobs.Cancel(id)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 			return

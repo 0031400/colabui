@@ -209,11 +209,27 @@ func (sq *SyncQueueManager) Cancel(taskID string) error {
 	return nil
 }
 
+func (sq *SyncQueueManager) Get(taskID string) *SyncTask {
+	sq.mu.RLock()
+	defer sq.mu.RUnlock()
+	for _, t := range sq.tasks {
+		if t.ID == taskID {
+			cp := *t
+			return &cp
+		}
+	}
+	return nil
+}
+
 func (sq *SyncQueueManager) ClearFinished() {
+	sq.ClearFinishedMatching(func(string) bool { return true })
+}
+
+func (sq *SyncQueueManager) ClearFinishedMatching(match func(acc string) bool) {
 	sq.mu.Lock()
 	var keep []*SyncTask
 	for _, t := range sq.tasks {
-		if t.Status == "pending" || t.Status == "running" {
+		if t.Status == "pending" || t.Status == "running" || !match(t.Account) {
 			keep = append(keep, t)
 		}
 	}
