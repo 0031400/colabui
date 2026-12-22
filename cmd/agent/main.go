@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -51,7 +52,18 @@ var (
 	activeCmds = make(map[string]context.CancelFunc)
 	httpClient = &http.Client{Timeout: 0}
 	apiClient  = &http.Client{Timeout: 20 * time.Second}
+
+	autoSyncOutputs atomic.Bool
+	syncedOutputs   atomic.Int64
+	outputSyncMu    sync.Mutex
+	seenOutputs     = make(map[string]outputFileSig)
+	uploadedOutputs = make(map[string]outputFileSig)
 )
+
+type outputFileSig struct {
+	size    int64
+	modUnix int64
+}
 
 func envOr(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -76,6 +88,7 @@ type CommandPayload struct {
 	ComfyZipSz    int64  `json:"comfy_zip_size,omitempty"`
 	ComfyWheelsID string `json:"comfy_wheels_id,omitempty"`
 	ComfyWheelsSz int64  `json:"comfy_wheels_size,omitempty"`
+	Enabled       *bool  `json:"enabled,omitempty"`
 }
 
 type AgentEvent struct {
@@ -227,6 +240,7 @@ func heartbeatLoop() {
 			"vram_total_mb":   vramTotal,
 			"disk_free_gb":    diskFree,
 			"disk_total_gb":   diskTotal,
+			"synced_outputs":  syncedOutputs.Load(),
 		}
 		b, _ := json.Marshal(payload)
 		u := fmt.Sprintf("%s/api/agent/heartbeat?%s", publicURL, authQuery())
@@ -697,6 +711,19 @@ func handleCommand(cmdID, b64 string) {
 		runListModels(cmdID)
 	case "delete_model":
 		runDeleteModel(cmdID, p)
+	case "set_output_sync":
+		if p.Enabled != nil {
+			autoSyncOutputs.Store(*p.Enabled)
+			log.Printf("[output-sync] auto_sync_outputs=%v", *p.Enabled)
+		}
+		postEvent(cmdID, AgentEvent{Type: "done", OK: true})
+	case "sync_outputs_now":
+		n, errMsg := scanAndUploadOutputs(true)
+		if errMsg != "" {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: errMsg, Data: map[string]any{"uploaded": n}})
+		} else {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: true, Data: map[string]any{"uploaded": n}})
+		}
 	case "sync_model":
 		if strings.Contains(p.Category, "..") || strings.Contains(p.Category, "/") ||
 			strings.Contains(p.Filename, "..") || strings.Contains(p.Filename, "/") || p.Filename == "" {
@@ -754,13 +781,220 @@ func handleCommand(cmdID, b64 string) {
 	}
 }
 
+func isOutputMedia(name string) bool {
+	lower := strings.ToLower(name)
+	if strings.HasPrefix(lower, ".") || strings.HasSuffix(lower, ".part") || strings.HasSuffix(lower, ".tmp") {
+		return false
+	}
+	switch filepath.Ext(lower) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov", ".avif", ".wav", ".flac", ".mp3":
+		return true
+	}
+	return false
+}
+
+type outputUploadTarget struct {
+	AccessToken string `json:"access_token"`
+	FolderID    string `json:"folder_id"`
+	DrivePath   string `json:"drive_path"`
+}
+
+func fetchOutputTarget(subdir string, forceRefresh bool) (*outputUploadTarget, error) {
+	body, _ := json.Marshal(map[string]any{"subdir": subdir, "force_refresh": forceRefresh})
+	u := fmt.Sprintf("%s/api/agent/output/upload-target?%s", publicURL, authQuery())
+	req, err := http.NewRequest("POST", u, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := apiClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("upload-target HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out outputUploadTarget
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	if out.AccessToken == "" || out.FolderID == "" {
+		return nil, errors.New("empty access_token or folder_id")
+	}
+	return &out, nil
+}
+
+func notifyOutputUploaded(drivePath, filename string, sizeBytes int64) {
+	body, _ := json.Marshal(map[string]any{
+		"drive_path": drivePath,
+		"filename":   filename,
+		"size_bytes": sizeBytes,
+	})
+	u := fmt.Sprintf("%s/api/agent/output/uploaded?%s", publicURL, authQuery())
+	req, err := http.NewRequest("POST", u, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := apiClient.Do(req); err == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+}
+
+func uploadFileToDrive(localPath, driveName, subdir string) error {
+	st, err := os.Stat(localPath)
+	if err != nil {
+		return err
+	}
+	size := st.Size()
+	mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(localPath)))
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		target, err := fetchOutputTarget(subdir, attempt > 0)
+		if err != nil {
+			return err
+		}
+		metaBytes, _ := json.Marshal(map[string]any{
+			"name":    driveName,
+			"parents": []string{target.FolderID},
+		})
+		initReq, err := http.NewRequest("POST", "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable", bytes.NewReader(metaBytes))
+		if err != nil {
+			return err
+		}
+		initReq.Header.Set("Authorization", "Bearer "+target.AccessToken)
+		initReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
+		initReq.Header.Set("X-Upload-Content-Type", mimeType)
+		initReq.Header.Set("X-Upload-Content-Length", strconv.FormatInt(size, 10))
+		initResp, err := apiClient.Do(initReq)
+		if err != nil {
+			return err
+		}
+		loc := initResp.Header.Get("Location")
+		status := initResp.StatusCode
+		raw, _ := io.ReadAll(io.LimitReader(initResp.Body, 512))
+		_ = initResp.Body.Close()
+		if status == 401 && attempt == 0 {
+			lastErr = errors.New("401 unauthorized")
+			continue
+		}
+		if status < 200 || status >= 300 || loc == "" {
+			return fmt.Errorf("drive resumable init HTTP %d: %s", status, strings.TrimSpace(string(raw)))
+		}
+
+		fh, err := os.Open(localPath)
+		if err != nil {
+			return err
+		}
+		putReq, err := http.NewRequest("PUT", loc, fh)
+		if err != nil {
+			_ = fh.Close()
+			return err
+		}
+		putReq.ContentLength = size
+		putReq.Header.Set("Content-Type", mimeType)
+		putResp, err := httpClient.Do(putReq)
+		_ = fh.Close()
+		if err != nil {
+			return err
+		}
+		putBody, _ := io.ReadAll(io.LimitReader(putResp.Body, 512))
+		_ = putResp.Body.Close()
+		if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
+			return fmt.Errorf("drive upload PUT HTTP %d: %s", putResp.StatusCode, strings.TrimSpace(string(putBody)))
+		}
+		notifyOutputUploaded(target.DrivePath, driveName, size)
+		log.Printf("[output-sync] uploaded %s -> %s/%s (%d bytes)", localPath, target.DrivePath, driveName, size)
+		return nil
+	}
+	return lastErr
+}
+
+func scanAndUploadOutputs(force bool) (int, string) {
+	outputSyncMu.Lock()
+	defer outputSyncMu.Unlock()
+
+	root := "/content/ComfyUI/output"
+	if _, err := os.Stat(root); err != nil {
+		return 0, ""
+	}
+
+	uploadedNow := 0
+	var firstErr string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if !isOutputMedia(d.Name()) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.Size() <= 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return nil
+		}
+		sig := outputFileSig{size: info.Size(), modUnix: info.ModTime().UnixNano()}
+		if prev, ok := uploadedOutputs[rel]; ok && prev == sig {
+			return nil
+		}
+		// Ensure file has finished writing (unchanged since last scan or >= 2s old)
+		if !force {
+			prevSeen, hasSeen := seenOutputs[rel]
+			seenOutputs[rel] = sig
+			if (!hasSeen || prevSeen != sig) && time.Since(info.ModTime()) < 2*time.Second {
+				return nil
+			}
+		}
+
+		subdir := filepath.Dir(rel)
+		if subdir == "." {
+			subdir = ""
+		}
+		driveName := fmt.Sprintf("%s_%s_%s", account, sid, filepath.Base(rel))
+		if err := uploadFileToDrive(p, driveName, subdir); err != nil {
+			log.Printf("[output-sync] upload %s failed: %v", rel, err)
+			if firstErr == "" {
+				firstErr = err.Error()
+			}
+			return nil
+		}
+		uploadedOutputs[rel] = sig
+		syncedOutputs.Add(1)
+		uploadedNow++
+		return nil
+	})
+	return uploadedNow, firstErr
+}
+
+func outputWatcherLoop() {
+	for {
+		time.Sleep(4 * time.Second)
+		if !autoSyncOutputs.Load() {
+			continue
+		}
+		scanAndUploadOutputs(false)
+	}
+}
+
 func main() {
 	if publicURL == "" || account == "" || sid == "" || token == "" {
 		log.Fatal("missing AGENT_PUBLIC_URL / AGENT_ACCOUNT / AGENT_SID / AGENT_TOKEN")
 	}
+	autoSyncOutputs.Store(true)
 	log.Printf("[colab-agent] starting for %s/%s -> %s", account, sid, publicURL)
 
 	go heartbeatLoop()
+	go outputWatcherLoop()
 
 	for {
 		ctrlURL := fmt.Sprintf("%s/api/tunnel/control?%s", publicURL, authQuery())

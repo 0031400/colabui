@@ -686,6 +686,38 @@ export default function App() {
     }
   }
 
+  async function onToggleOutputSync(acc, sid, enabled) {
+    try {
+      await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/output-sync`, {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      })
+      await loadAll(false)
+    } catch (err) {
+      alert(err.message)
+    }
+  }
+
+  async function onSyncOutputsNow(acc, sid) {
+    setBusyMsg(`正在将 ${acc}/${sid} 的 output 归档到主网盘...`)
+    try {
+      const res = await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/output-sync/now`, {
+        method: 'POST',
+      })
+      const count = res?.data?.uploaded ?? 0
+      await loadAll(false)
+      if (count > 0) {
+        alert(`已归档 ${count} 个新成品到主网盘 AI_Studio/output/`)
+      } else {
+        alert('没有新的成品需要归档')
+      }
+    } catch (err) {
+      alert(err.message)
+    } finally {
+      setBusyMsg('')
+    }
+  }
+
   if (auth.loading) return <div className="login-wrap">加载中...</div>
 
   if (!auth.authenticated) {
@@ -1394,6 +1426,12 @@ export default function App() {
                                     {s.tunnel_connected ? '转发已开启' : s.tunnel_enabled ? '转发等待连接' : '转发未开启'}
                                   </span>
                                 )}
+                                {!s.orphan && (
+                                  <span className={`badge ${s.auto_sync_outputs !== false ? 'badge-green' : ''}`}>
+                                    {s.auto_sync_outputs !== false ? '自动存档: 开' : '自动存档: 关'}
+                                    {s.telemetry?.synced_outputs > 0 ? ` (${s.telemetry.synced_outputs})` : ''}
+                                  </span>
+                                )}
                               </div>
                               <div className="file-sub">
                                 <span>Endpoint: {s.endpoint}</span>
@@ -1431,6 +1469,22 @@ export default function App() {
                                 >
                                   打开 ComfyUI
                                 </a>
+                              )}
+                              {!s.orphan && (
+                                <button
+                                  className="btn btn-sm"
+                                  onClick={() => onToggleOutputSync(a.name, s.name, s.auto_sync_outputs === false)}
+                                >
+                                  {s.auto_sync_outputs !== false ? '关闭存档' : '开启存档'}
+                                </button>
+                              )}
+                              {!s.orphan && s.agent_online && (
+                                <button
+                                  className="btn btn-sm"
+                                  onClick={() => onSyncOutputsNow(a.name, s.name)}
+                                >
+                                  立即存档
+                                </button>
                               )}
                               <button className="btn btn-sm btn-danger" onClick={() => onDeleteSession(a.name, s)}>
                                 删除会话

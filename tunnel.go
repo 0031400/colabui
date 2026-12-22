@@ -30,6 +30,7 @@ type AgentTelemetry struct {
 	VRAMTotalMB    int     `json:"vram_total_mb"`
 	DiskFreeGB     float64 `json:"disk_free_gb"`
 	DiskTotalGB    float64 `json:"disk_total_gb"`
+	SyncedOutputs  int64   `json:"synced_outputs,omitempty"`
 	UpdatedAt      string  `json:"updated_at"`
 }
 
@@ -54,6 +55,7 @@ type TunnelRecord struct {
 	Hardware     string          `json:"hardware"`
 	Token        string          `json:"token,omitempty"`
 	ProxyEnabled bool            `json:"proxy_enabled"`
+	AutoSyncOff  bool            `json:"auto_sync_off,omitempty"`
 	Connected    bool            `json:"connected"`
 	LastSeen     string          `json:"last_seen,omitempty"`
 	CreatedAt    string          `json:"created_at"`
@@ -233,6 +235,35 @@ func (tm *TunnelManager) ListPublic() []TunnelRecord {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out
+}
+
+func (tm *TunnelManager) VerifyAgentRequest(r *http.Request) (string, bool) {
+	return tm.verifyAgentToken(r.URL.Query().Get("account"), r.URL.Query().Get("sid"), r.URL.Query().Get("token"))
+}
+
+func (tm *TunnelManager) IsAutoSyncOutputs(key string) bool {
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+	if rec, ok := tm.records[key]; ok {
+		return !rec.AutoSyncOff
+	}
+	return true
+}
+
+func (tm *TunnelManager) SetAutoSyncOutputs(acc, sid string, enabled bool) bool {
+	key := acc + "/" + sid
+	tm.mu.Lock()
+	if rec, ok := tm.records[key]; ok {
+		rec.AutoSyncOff = !enabled
+		tm.saveLocked()
+	}
+	tm.mu.Unlock()
+	// Push updated setting to live agent immediately if connected
+	_ = tm.SendCommand(key, "cfg-"+randomHex(6), map[string]any{
+		"action":  "set_output_sync",
+		"enabled": enabled,
+	})
+	return enabled
 }
 
 func (tm *TunnelManager) verifyAgentToken(acc, sid, token string) (string, bool) {
@@ -473,6 +504,15 @@ func (tm *TunnelManager) HandleControl(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(w, "PING\n")
 	flusher.Flush()
+
+	// Push persisted auto-sync setting right after connect
+	autoSync := tm.IsAutoSyncOutputs(key)
+	go func(k string, en bool) {
+		_ = tm.SendCommand(k, "cfg-"+randomHex(6), map[string]any{
+			"action":  "set_output_sync",
+			"enabled": en,
+		})
+	}(key, autoSync)
 
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()

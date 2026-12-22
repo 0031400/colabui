@@ -30,6 +30,7 @@ type ColabSession struct {
 	ComfyRunning    bool            `json:"comfy_running"`
 	TunnelEnabled   bool            `json:"tunnel_enabled"`
 	TunnelConnected bool            `json:"tunnel_connected"`
+	AutoSyncOutputs bool            `json:"auto_sync_outputs"`
 	ProxyPath       string          `json:"proxy_path,omitempty"`
 	Telemetry       *AgentTelemetry `json:"telemetry,omitempty"`
 }

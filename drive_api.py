@@ -156,25 +156,56 @@ def cmd_outputs():
         pageSize=30,
     ).execute().get("files", [])
 
-    for d in day_dirs:
-        files = svc.files().list(
-            q=f"'{d['id']}' in parents and mimeType != '{FOLDER_MIME}' and trashed = false",
+    def walk_folder(folder_id: str, label: str, depth: int):
+        children = svc.files().list(
+            q=f"'{folder_id}' in parents and trashed = false",
             fields="files(id, name, size, mimeType, createdTime)",
             orderBy="createdTime desc",
             pageSize=100,
         ).execute().get("files", [])
-        for f in files:
+        for f in children:
+            if f.get("mimeType") == FOLDER_MIME:
+                if depth < 3:
+                    walk_folder(f["id"], f"{label}/{f['name']}", depth + 1)
+                continue
             items.append(
                 {
                     "id": f["id"],
-                    "day": d["name"],
+                    "day": label,
                     "name": f["name"],
                     "size_bytes": int(f.get("size", 0)),
                     "mime_type": f.get("mimeType", "image/png"),
                     "created_time": f.get("createdTime", ""),
                 }
             )
+
+    for d in day_dirs:
+        walk_folder(d["id"], d["name"], 1)
+    items.sort(key=lambda x: x.get("created_time", ""), reverse=True)
     print(json.dumps(items))
+
+
+def cmd_output_folder(day_str: str, subdir: str = ""):
+    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+    if not creds.valid and creds.refresh_token:
+        creds.refresh(Request())
+        TOKEN_FILE.write_text(creds.to_json())
+    svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+    ai_id = ensure_folder(svc, "root", "AI_Studio")
+    out_id = ensure_folder(svc, ai_id, "output")
+    cur_id = ensure_folder(svc, out_id, day_str.strip() or "misc")
+    rel_parts = [day_str.strip() or "misc"]
+    for part in subdir.replace("\\", "/").split("/"):
+        p = part.strip()
+        if not p or p in (".", ".."):
+            continue
+        cur_id = ensure_folder(svc, cur_id, p)
+        rel_parts.append(p)
+    print(json.dumps({
+        "access_token": creds.token,
+        "folder_id": cur_id,
+        "drive_path": "output/" + "/".join(rel_parts),
+    }))
 
 
 def cmd_download(file_id: str, dst_path: str):
@@ -241,5 +272,7 @@ if __name__ == "__main__":
         cmd_download(sys.argv[2], sys.argv[3])
     elif cmd == "token":
         cmd_token()
+    elif cmd == "output_folder" and len(sys.argv) >= 3:
+        cmd_output_folder(sys.argv[2], sys.argv[3] if len(sys.argv) >= 4 else "")
     else:
-        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download|token ...")
+        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download|token|output_folder ...")

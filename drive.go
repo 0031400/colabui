@@ -17,10 +17,13 @@ type DriveManager struct {
 	baseDir  string
 	cacheDir string
 
-	mu           sync.RWMutex
-	quotaCache   json.RawMessage
-	modelsCache  json.RawMessage
-	outputsCache json.RawMessage
+	mu            sync.RWMutex
+	quotaCache    json.RawMessage
+	modelsCache   json.RawMessage
+	outputsCache  json.RawMessage
+	outputFolders map[string]string
+	accessToken   string
+	tokenExpiry   time.Time
 }
 
 var validDriveIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,128}$`)
@@ -28,7 +31,11 @@ var validDriveIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,128}$`)
 func NewDriveManager(baseDir string) *DriveManager {
 	cacheDir := filepath.Join(baseDir, "cache", "files")
 	_ = os.MkdirAll(cacheDir, 0755)
-	return &DriveManager{baseDir: baseDir, cacheDir: cacheDir}
+	return &DriveManager{
+		baseDir:       baseDir,
+		cacheDir:      cacheDir,
+		outputFolders: make(map[string]string),
+	}
 }
 
 func (d *DriveManager) runDriveAPI(ctx context.Context, args ...string) ([]byte, error) {
@@ -206,5 +213,67 @@ func (d *DriveManager) AccessTokenAndComfyZip(ctx context.Context) (*DriveTokenI
 	if info.AccessToken == "" {
 		return nil, errors.New("获取 Drive access_token 失败")
 	}
+	d.mu.Lock()
+	d.accessToken = info.AccessToken
+	d.tokenExpiry = time.Now().Add(40 * time.Minute)
+	d.mu.Unlock()
 	return &info, nil
+}
+
+type OutputUploadTarget struct {
+	AccessToken string `json:"access_token"`
+	FolderID    string `json:"folder_id"`
+	DrivePath   string `json:"drive_path"`
+}
+
+func (d *DriveManager) EnsureOutputTarget(ctx context.Context, subdir string, forceRefresh bool) (*OutputUploadTarget, error) {
+	day := time.Now().Format("2006-01-02")
+	var cleanParts []string
+	for _, p := range strings.Split(strings.ReplaceAll(subdir, "\\", "/"), "/") {
+		p = strings.TrimSpace(p)
+		if p == "" || p == "." || p == ".." {
+			continue
+		}
+		cleanParts = append(cleanParts, p)
+	}
+	cleanSub := strings.Join(cleanParts, "/")
+	cacheKey := day
+	if cleanSub != "" {
+		cacheKey = day + "/" + cleanSub
+	}
+
+	if !forceRefresh {
+		d.mu.RLock()
+		fid := d.outputFolders[cacheKey]
+		tok := d.accessToken
+		exp := d.tokenExpiry
+		d.mu.RUnlock()
+		if fid != "" && tok != "" && time.Now().Before(exp) {
+			return &OutputUploadTarget{
+				AccessToken: tok,
+				FolderID:    fid,
+				DrivePath:   "output/" + cacheKey,
+			}, nil
+		}
+	}
+
+	c, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	b, err := d.runDriveAPI(c, "output_folder", day, cleanSub)
+	if err != nil {
+		return nil, err
+	}
+	var out OutputUploadTarget
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	if out.AccessToken == "" || out.FolderID == "" {
+		return nil, errors.New("获取 Drive 输出目录失败")
+	}
+	d.mu.Lock()
+	d.outputFolders[cacheKey] = out.FolderID
+	d.accessToken = out.AccessToken
+	d.tokenExpiry = time.Now().Add(40 * time.Minute)
+	d.mu.Unlock()
+	return &out, nil
 }

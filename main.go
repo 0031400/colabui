@@ -88,6 +88,7 @@ func main() {
 				}
 				s.TunnelEnabled = tunnels.IsProxyEnabled(key)
 				s.TunnelConnected = s.TunnelEnabled && s.AgentOnline
+				s.AutoSyncOutputs = tunnels.IsAutoSyncOutputs(key)
 				s.ProxyPath = fmt.Sprintf("/comfyui/%s/%s/", a.Name, s.Name)
 			}
 		}
@@ -112,6 +113,7 @@ func main() {
 					ComfyRunning:    comfyRun,
 					TunnelEnabled:   tr.ProxyEnabled,
 					TunnelConnected: tr.ProxyEnabled,
+					AutoSyncOutputs: !tr.AutoSyncOff,
 					ProxyPath:       fmt.Sprintf("/comfyui/%s/%s/", tr.Account, tr.SID),
 					Telemetry:       tr.Telemetry,
 				})
@@ -161,6 +163,75 @@ func main() {
 	mux.HandleFunc("GET /api/agent/binary", tunnels.HandleAgentBinary)
 	mux.HandleFunc("POST /api/agent/heartbeat", tunnels.HandleHeartbeat)
 	mux.HandleFunc("POST /api/agent/cmd/{id}/event", tunnels.HandleAgentEvent)
+	mux.HandleFunc("POST /api/agent/output/upload-target", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Subdir       string `json:"subdir"`
+			ForceRefresh bool   `json:"force_refresh"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		target, err := drive.EnsureOutputTarget(r.Context(), req.Subdir, req.ForceRefresh)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, target)
+	})
+	mux.HandleFunc("POST /api/agent/output/uploaded", func(w http.ResponseWriter, r *http.Request) {
+		key, ok := tunnels.VerifyAgentRequest(r)
+		if !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			DrivePath string `json:"drive_path"`
+			Filename  string `json:"filename"`
+			SizeBytes int64  `json:"size_bytes"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		drive.InvalidateOutputs()
+		log.Printf("[output-sync] %s uploaded %s/%s (%d bytes)", key, req.DrivePath, req.Filename, req.SizeBytes)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	// Per-session output auto-sync controls
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/output-sync", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		acc := r.PathValue("name")
+		sid := r.PathValue("sid")
+		var req struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if _, err := tunnels.EnsureTunnel(acc, sid, sid, ""); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		en := tunnels.SetAutoSyncOutputs(acc, sid, req.Enabled)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "auto_sync_outputs": en})
+	}))
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/output-sync/now", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		acc := r.PathValue("name")
+		sid := r.PathValue("sid")
+		key := acc + "/" + sid
+		if !tunnels.IsConnected(key) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "该会话 Go Agent 未在线"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{"action": "sync_outputs_now"})
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": ev.Data})
+	}))
 
 	// Tunnel management routes (authenticated by admin session cookie)
 	mux.HandleFunc("GET /api/tunnels", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
