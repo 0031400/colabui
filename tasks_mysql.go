@@ -142,3 +142,23 @@ func (s *DBStore) LoadWhisperTasksFromDB(ctx context.Context, limit int) ([]*Whi
 	}
 	return out, nil
 }
+
+func (s *DBStore) DeleteTaskSnapshot(ctx context.Context, id string) error {
+	if s == nil || id == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, "DELETE FROM tasks WHERE id = ?", id)
+	return err
+}
+
+func (s *DBStore) DeleteFinishedTasks(ctx context.Context, userID int64, taskType string) error {
+	if s == nil {
+		return nil
+	}
+	if taskType != "" {
+		_, err := s.db.ExecContext(ctx, "DELETE FROM tasks WHERE user_id = ? AND task_type = ? AND status IN ('succeeded','failed','canceled')", userID, taskType)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, "DELETE FROM tasks WHERE user_id = ? AND status IN ('succeeded','failed','canceled')", userID)
+	return err
+}

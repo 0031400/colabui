@@ -24,6 +24,8 @@ export default function ModelsTab({
   latestDlJob,
   dlJobs,
   onCancelJob,
+  onDeleteJob,
+  onClearFinishedJobs,
   isPending,
 }: any) {
   const isUserMode = mode === 'user'
@@ -33,6 +35,7 @@ export default function ModelsTab({
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null)
   const queueJobs: any[] = Array.isArray(dlJobs) ? dlJobs : (latestDlJob ? [latestDlJob] : [])
   const runningCount = queueJobs.filter((j) => j.status === 'running' || j.status === 'queued').length
+  const finishedCount = queueJobs.filter((j) => j.status !== 'running' && j.status !== 'queued').length
 
   function parseJobProgress(job: any) {
     const logs = String(job?.logs || '')
@@ -310,6 +313,16 @@ export default function ModelsTab({
             <h3 style={{ margin: 0 }}>
               任务队列（共 {queueJobs.length} 个{runningCount > 0 ? ` · 进行中 ${runningCount}` : ''}）
             </h3>
+            {finishedCount > 0 && onClearFinishedJobs && (
+              <button
+                className="btn btn-sm btn-ghost"
+                type="button"
+                disabled={isPending('jobs:clear_dl')}
+                onClick={() => onClearFinishedJobs('download')}
+              >
+                {isPending('jobs:clear_dl') ? '清理中...' : `清除已结束 (${finishedCount})`}
+              </button>
+            )}
           </div>
           {queueJobs.length === 0 ? (
             <div style={{ fontSize: 13, color: 'var(--muted)', padding: '12px 0' }}>
@@ -346,7 +359,7 @@ export default function ModelsTab({
                         >
                           {isExpanded ? '收起日志' : '日志'}
                         </button>
-                        {active && (
+                        {active ? (
                           <button
                             className="btn btn-sm btn-danger"
                             type="button"
@@ -355,6 +368,17 @@ export default function ModelsTab({
                           >
                             {isPending(`job:cancel:${job.id}`) ? '取消中...' : '取消'}
                           </button>
+                        ) : (
+                          onDeleteJob && (
+                            <button
+                              className="btn btn-sm btn-ghost"
+                              type="button"
+                              disabled={isPending(`job:del:${job.id}`)}
+                              onClick={() => onDeleteJob(job.id)}
+                            >
+                              {isPending(`job:del:${job.id}`) ? '删除中...' : '删除'}
+                            </button>
+                          )
                         )}
                       </div>
                     </div>

@@ -905,3 +905,62 @@ func truncate(s string, n int) string {
 	}
 	return string(r[:n]) + "..."
 }
+
+func (jm *JobManager) Delete(id string) error {
+	jm.mu.Lock()
+	idx := -1
+	for i, j := range jm.jobs {
+		if j.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		jm.mu.Unlock()
+		return fmt.Errorf("任务不存在")
+	}
+	if jm.jobs[idx].Status == "running" || jm.jobs[idx].Status == "queued" {
+		jm.mu.Unlock()
+		return fmt.Errorf("进行中的任务无法删除，请先取消")
+	}
+	jm.jobs = append(jm.jobs[:idx], jm.jobs[idx+1:]...)
+	jm.saveLocked()
+	db := jm.db
+	jm.mu.Unlock()
+	if db != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			_ = db.DeleteTaskSnapshot(ctx, id)
+		}()
+	}
+	return nil
+}
+
+func (jm *JobManager) ClearFinished(userID int64, jobType string) int {
+	jm.mu.Lock()
+	kept := make([]*Job, 0, len(jm.jobs))
+	removed := 0
+	for _, j := range jm.jobs {
+		finished := j.Status == "succeeded" || j.Status == "failed" || j.Status == "canceled"
+		ownerMatch := j.UserID == userID
+		typeMatch := jobType == "" || j.Type == jobType
+		if finished && ownerMatch && typeMatch {
+			removed++
+			continue
+		}
+		kept = append(kept, j)
+	}
+	jm.jobs = kept
+	jm.saveLocked()
+	db := jm.db
+	jm.mu.Unlock()
+	if db != nil && userID > 0 {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			_ = db.DeleteFinishedTasks(ctx, userID, jobType)
+		}()
+	}
+	return removed
+}

@@ -506,6 +506,38 @@ export default function App() {
     })
   }
 
+  async function onDeleteJob(jobId) {
+    if (!jobId) return
+    return runAction(`job:del:${jobId}`, async () => {
+      try {
+        await api(`/api/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' })
+        setJobs((prev) => prev.filter((x) => x.id !== jobId))
+      } catch (err) {
+        alert(err.message)
+      }
+    })
+  }
+
+  async function onClearFinishedJobs(type = '') {
+    return runAction('jobs:clear_dl', async () => {
+      try {
+        await api('/api/jobs/clear-finished', {
+          method: 'POST',
+          body: JSON.stringify({ type }),
+        })
+        setJobs((prev) =>
+          prev.filter((j) => {
+            const finished = j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled'
+            const typeMatch = !type || j.type === type
+            return !(finished && typeMatch)
+          }),
+        )
+      } catch (err) {
+        alert(err.message)
+      }
+    })
+  }
+
   async function onConfirmRename(e) {
     e.preventDefault()
     if (!renameTarget) return
@@ -1204,6 +1236,8 @@ export default function App() {
             latestDlJob={latestDlJob}
             dlJobs={jobs.filter((j) => j.type === 'download')}
             onCancelJob={onCancelJob}
+            onDeleteJob={onDeleteJob}
+            onClearFinishedJobs={onClearFinishedJobs}
             isPending={isPending}
           />
         )}

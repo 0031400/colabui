@@ -1542,6 +1542,23 @@ func main() {
 		writeJSON(w, http.StatusOK, j)
 	}))
 
+	mux.HandleFunc("DELETE /api/admin/jobs/{id}", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		if err := jobs.Delete(r.PathValue("id")); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/admin/jobs/clear-finished", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Type string `json:"type"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		n := jobs.ClearFinished(0, strings.TrimSpace(req.Type))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": n})
+	}))
+
 	// Personal user Drive model library routes (Google user session only)
 	mux.HandleFunc("GET /api/user/models", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		u, ok := auth.CurrentGoogleUser(r)
@@ -1698,6 +1715,35 @@ func main() {
 			return
 		}
 		writeJSON(w, http.StatusOK, j)
+	}))
+
+	mux.HandleFunc("DELETE /api/jobs/{id}", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			j := jobs.Get(id)
+			if j == nil || j.UserID != u.ID {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权删除该任务"})
+				return
+			}
+		}
+		if err := jobs.Delete(id); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/jobs/clear-finished", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Type string `json:"type"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var uid int64
+		if u, ok := auth.CurrentGoogleUser(r); ok {
+			uid = u.ID
+		}
+		n := jobs.ClearFinished(uid, strings.TrimSpace(req.Type))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": n})
 	}))
 
 	mux.HandleFunc("POST /api/jobs/generate", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
