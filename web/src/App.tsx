@@ -10,6 +10,30 @@ import SettingsTab from './components/SettingsTab'
 import AdminPanel from './components/AdminPanel'
 import Modals from './components/Modals'
 
+const TAB_TO_PATH: Record<string, string> = {
+  settings: '/console/settings',
+  accounts: '/console/accounts',
+  models: '/console/models',
+  sync: '/console/sync',
+  studio: '/console/studio',
+  gallery: '/console/gallery',
+  'whisper-create': '/console/whisper/create',
+  'whisper-tasks': '/console/whisper/tasks',
+  'whisper-models': '/console/whisper/models',
+}
+
+const PATH_TO_TAB: Record<string, string> = Object.fromEntries(
+  Object.entries(TAB_TO_PATH).map(([k, v]) => [v, k]),
+)
+
+function getTabFromLocation(): string {
+  const path = window.location.pathname.replace(/\/+$/, '') || '/console'
+  if (PATH_TO_TAB[path]) return PATH_TO_TAB[path]
+  const q = new URLSearchParams(window.location.search).get('tab')
+  if (q && TAB_TO_PATH[q]) return q
+  return 'models'
+}
+
 export default function App() {
   const [auth, setAuth] = useState<any>({
     loading: true,
@@ -26,10 +50,17 @@ export default function App() {
   const [loginForm, setLoginForm] = useState({ username: 'admin', password: '' })
   const [loginErr, setLoginErr] = useState('')
 
-  const [tab, setTab] = useState(() => {
-    const t = new URLSearchParams(window.location.search).get('tab')
-    return t || 'models'
-  })
+  const [tab, setTab] = useState(() => getTabFromLocation())
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (!window.location.pathname.startsWith('/admin')) {
+        setTab(getTabFromLocation())
+      }
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
   const [theme, setTheme] = useState(() => localStorage.getItem('colabui_theme') || 'light')
   const [sidebarOpen, setSidebarOpen] = useState(false)
 
@@ -1037,6 +1068,10 @@ export default function App() {
   const switchTab = (next) => {
     setTab(next)
     setSidebarOpen(false)
+    const targetPath = TAB_TO_PATH[next]
+    if (targetPath && window.location.pathname !== targetPath) {
+      window.history.pushState({ tab: next }, '', targetPath)
+    }
     if (next === 'sync') {
       loadSyncTasks()
       if (syncSessionKey) loadSessionModels(syncSessionKey)

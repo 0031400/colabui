@@ -1906,9 +1906,9 @@ func main() {
 		http.ServeFile(w, r, filepath.Join(distDir, "index.html"))
 	}
 	mux.HandleFunc("GET /console", serveConsole)
-	mux.HandleFunc("GET /console/", serveConsole)
+	mux.HandleFunc("GET /console/{path...}", serveConsole)
 	mux.HandleFunc("GET /admin", serveConsole)
-	mux.HandleFunc("GET /admin/", serveConsole)
+	mux.HandleFunc("GET /admin/{path...}", serveConsole)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		clean := filepath.Clean(r.URL.Path)
