@@ -190,21 +190,22 @@ def cmd_download(file_id: str, dst_path: str):
 
 
 def cmd_token():
-    creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
     if not creds.valid and creds.refresh_token:
         creds.refresh(Request())
-        Path(TOKEN_PATH).write_text(creds.to_json())
+        TOKEN_FILE.write_text(creds.to_json())
     svc = build("drive", "v3", credentials=creds, cache_discovery=False)
     zip_id = ""
     zip_size = 0
     try:
-        root_id = find_child(svc, "root", ROOT_NAME, True)["id"]
-        env_hit = find_child(svc, root_id, "env", True)
-        if env_hit:
-            zf = find_child(svc, env_hit["id"], "comfyui-fixed.zip", False)
-            if zf:
-                zip_id = zf["id"]
-                zip_size = int(zf.get("size", 0))
+        root_hit = find_child(svc, "root", "AI_Studio", True)
+        if root_hit:
+            env_hit = find_child(svc, root_hit["id"], "env", True)
+            if env_hit:
+                zf = find_child(svc, env_hit["id"], "comfyui-fixed.zip", False)
+                if zf:
+                    zip_id = zf["id"]
+                    zip_size = int(zf.get("size", 0))
     except Exception:
         pass
     print(json.dumps({
