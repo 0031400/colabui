@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -48,14 +47,11 @@ type pendingOAuth struct {
 }
 
 func (c *ColabManager) tokenFilePath(acc string) string {
-	if acc == "acc1" || acc == "master" {
-		return filepath.Join(c.baseDir, "data", "master_colab_token.json")
-	}
-	return filepath.Join(c.baseDir, "accounts", acc, "colab_token.json")
+	return filepath.Join(c.baseDir, "data", "master_colab_token.json")
 }
 
-func (c *ColabManager) legacyKeyringPath(acc string) string {
-	return filepath.Join(c.baseDir, "accounts", acc, ".local", "share", "python_keyring", "keyring_pass.cfg")
+func (c *ColabManager) profileFilePath(acc string) string {
+	return filepath.Join(c.baseDir, "data", "master_profile.json")
 }
 
 func (c *ColabManager) hasAccountToken(acc string) bool {
@@ -63,9 +59,6 @@ func (c *ColabManager) hasAccountToken(acc string) bool {
 		return c.hasDBAccountToken(uid, alias)
 	}
 	if st, err := os.Stat(c.tokenFilePath(acc)); err == nil && st.Size() > 20 {
-		return true
-	}
-	if st, err := os.Stat(c.legacyKeyringPath(acc)); err == nil && st.Size() > 20 {
 		return true
 	}
 	return false
@@ -76,36 +69,31 @@ func (c *ColabManager) loadAccountToken(acc string) (*ColabToken, error) {
 		return c.loadDBAccountToken(uid, alias)
 	}
 	p := c.tokenFilePath(acc)
-	if b, err := os.ReadFile(p); err == nil {
-		var tok ColabToken
-		if json.Unmarshal(b, &tok) == nil && tok.RefreshToken != "" {
-			if tok.ClientID == "" {
-				tok.ClientID = colabOAuthClientID
-			}
-			if tok.ClientSecret == "" {
-				tok.ClientSecret = colabOAuthClientSecret
-			}
-			if tok.TokenURI == "" {
-				tok.TokenURI = colabOAuthTokenURL
-			}
-			return &tok, nil
-		}
-	}
-
-	// Auto-migrate from legacy python_keyring plaintext file if present
-	tok, err := c.migrateLegacyKeyringToken(acc)
+	b, err := os.ReadFile(p)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("尚未完成 OAuth 登录")
 	}
-	_ = c.saveAccountToken(acc, tok)
-	return tok, nil
+	var tok ColabToken
+	if json.Unmarshal(b, &tok) != nil || tok.RefreshToken == "" {
+		return nil, errors.New("尚未完成 OAuth 登录")
+	}
+	if tok.ClientID == "" {
+		tok.ClientID = colabOAuthClientID
+	}
+	if tok.ClientSecret == "" {
+		tok.ClientSecret = colabOAuthClientSecret
+	}
+	if tok.TokenURI == "" {
+		tok.TokenURI = colabOAuthTokenURL
+	}
+	return &tok, nil
 }
 
 func (c *ColabManager) saveAccountToken(acc string, tok *ColabToken) error {
 	if uid, alias, ok := parseUserScopedAccount(acc); ok {
 		return c.saveDBAccountToken(uid, alias, tok)
 	}
-	dir := filepath.Join(c.baseDir, "accounts", acc)
+	dir := filepath.Join(c.baseDir, "data")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -118,98 +106,6 @@ func (c *ColabManager) saveAccountToken(acc string, tok *ColabToken) error {
 		return err
 	}
 	return os.Rename(tmp, c.tokenFilePath(acc))
-}
-
-func (c *ColabManager) migrateLegacyKeyringToken(acc string) (*ColabToken, error) {
-	f, err := os.Open(c.legacyKeyringPath(acc))
-	if err != nil {
-		return nil, errors.New("尚未完成 OAuth 登录")
-	}
-	defer f.Close()
-
-	var b64Buf strings.Builder
-	inSection := false
-	readingVal := false
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 16*1024), 256*1024)
-	for sc.Scan() {
-		rawLine := sc.Text()
-		if readingVal {
-			if len(rawLine) > 0 && (rawLine[0] == ' ' || rawLine[0] == '\t') {
-				b64Buf.WriteString(strings.TrimSpace(rawLine))
-				continue
-			}
-			break
-		}
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			sec := strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
-			inSection = strings.Contains(sec, "colab")
-			continue
-		}
-		if inSection && strings.HasPrefix(line, "oauth") && strings.Contains(line, "=") {
-			parts := strings.SplitN(line, "=", 2)
-			b64Buf.WriteString(strings.TrimSpace(parts[1]))
-			readingVal = true
-		}
-	}
-	b64Val := b64Buf.String()
-	if b64Val == "" {
-		return nil, errors.New("尚未完成 OAuth 登录")
-	}
-
-	raw, err := base64.StdEncoding.DecodeString(b64Val)
-	if err != nil {
-		raw, err = base64.RawStdEncoding.DecodeString(b64Val)
-		if err != nil {
-			return nil, fmt.Errorf("解析旧凭据失败: %w", err)
-		}
-	}
-
-	var legacy struct {
-		Token        string   `json:"token"`
-		RefreshToken string   `json:"refresh_token"`
-		TokenURI     string   `json:"token_uri"`
-		ClientID     string   `json:"client_id"`
-		ClientSecret string   `json:"client_secret"`
-		Scopes       []string `json:"scopes"`
-		Expiry       string   `json:"expiry"`
-	}
-	if err := json.Unmarshal(raw, &legacy); err != nil || legacy.RefreshToken == "" {
-		return nil, errors.New("旧 OAuth 凭据无效，请重新登录")
-	}
-
-	var exp time.Time
-	if legacy.Expiry != "" {
-		if t, err := time.Parse(time.RFC3339Nano, legacy.Expiry); err == nil {
-			exp = t
-		} else if t, err := time.Parse("2006-01-02T15:04:05Z", legacy.Expiry); err == nil {
-			exp = t
-		}
-	}
-
-	tok := &ColabToken{
-		AccessToken:  legacy.Token,
-		RefreshToken: legacy.RefreshToken,
-		TokenURI:     legacy.TokenURI,
-		ClientID:     legacy.ClientID,
-		ClientSecret: legacy.ClientSecret,
-		Scopes:       legacy.Scopes,
-		Expiry:       exp,
-	}
-	if tok.ClientID == "" {
-		tok.ClientID = colabOAuthClientID
-	}
-	if tok.ClientSecret == "" {
-		tok.ClientSecret = colabOAuthClientSecret
-	}
-	if tok.TokenURI == "" {
-		tok.TokenURI = colabOAuthTokenURL
-	}
-	return tok, nil
 }
 
 func randomURLSafe(nBytes int) string {
@@ -354,7 +250,7 @@ func (c *ColabManager) CompleteAccountOAuth(ctx context.Context, acc, code strin
 	if email != "" {
 		c.saveAccountProfile(acc, email, sub)
 	} else {
-		_ = os.Remove(filepath.Join(c.baseDir, "accounts", acc, "profile.json"))
+		_ = os.Remove(c.profileFilePath(acc))
 	}
 
 	return c.RefreshAccount(ctx, acc), nil
@@ -380,8 +276,7 @@ func (c *ColabManager) RevokeAccountOAuth(ctx context.Context, acc string) error
 		}
 	}
 	_ = os.Remove(c.tokenFilePath(acc))
-	_ = os.Remove(c.legacyKeyringPath(acc))
-	_ = os.Remove(filepath.Join(c.baseDir, "accounts", acc, "profile.json"))
+	_ = os.Remove(c.profileFilePath(acc))
 
 	c.mu.Lock()
 	delete(c.cache, acc)
@@ -502,7 +397,8 @@ func (c *ColabManager) saveAccountProfile(acc, email, sub string) {
 	if email == "" {
 		return
 	}
-	p := filepath.Join(c.baseDir, "accounts", acc, "profile.json")
+	p := c.profileFilePath(acc)
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
 	data := map[string]string{"email": email}
 	if sub != "" {
 		data["sub"] = sub

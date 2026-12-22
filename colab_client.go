@@ -142,7 +142,7 @@ func mapAssignmentHardware(acc string, variant string) string {
 }
 
 func (c *ColabManager) sessionsFilePath(acc string) string {
-	return filepath.Join(c.baseDir, "accounts", acc, "colab_sessions.json")
+	return filepath.Join(c.baseDir, "data", "master_colab_sessions.json")
 }
 
 func (c *ColabManager) loadLocalSessions(acc string) map[string]*LocalSessionRecord {
@@ -157,39 +157,6 @@ func (c *ColabManager) loadLocalSessions(acc string) map[string]*LocalSessionRec
 	p := c.sessionsFilePath(acc)
 	if b, err := os.ReadFile(p); err == nil {
 		_ = json.Unmarshal(b, &res)
-		if len(res) > 0 {
-			return res
-		}
-	}
-
-	// Best-effort read of legacy colab-cli sessions.json
-	legacyPath := filepath.Join(c.baseDir, "accounts", acc, "sessions.json")
-	if b, err := os.ReadFile(legacyPath); err == nil {
-		var raw map[string]struct {
-			Name     string `json:"name"`
-			Endpoint string `json:"endpoint"`
-			URL      string `json:"url"`
-			Token    string `json:"token"`
-			KernelID string `json:"kernel_id"`
-		}
-		if json.Unmarshal(b, &raw) == nil && len(raw) > 0 {
-			for k, v := range raw {
-				name := v.Name
-				if name == "" {
-					name = k
-				}
-				if v.Endpoint != "" {
-					res[name] = &LocalSessionRecord{
-						Name:       name,
-						Endpoint:   v.Endpoint,
-						URL:        v.URL,
-						ProxyToken: v.Token,
-						KernelID:   v.KernelID,
-						UpdatedAt:  time.Now().UTC(),
-					}
-				}
-			}
-		}
 	}
 	return res
 }
@@ -203,7 +170,7 @@ func (c *ColabManager) saveLocalSessions(acc string, data map[string]*LocalSessi
 		return
 	}
 
-	dir := filepath.Join(c.baseDir, "accounts", acc)
+	dir := filepath.Join(c.baseDir, "data")
 	_ = os.MkdirAll(dir, 0o700)
 	b, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {

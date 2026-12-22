@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,7 +117,7 @@ func (c *ColabManager) getAccountEmail(ctx context.Context, acc string) string {
 		}
 		return ""
 	}
-	profilePath := filepath.Join(c.baseDir, "accounts", acc, "profile.json")
+	profilePath := c.profileFilePath(acc)
 	if b, err := os.ReadFile(profilePath); err == nil {
 		var p struct {
 			Email string `json:"email"`
@@ -150,18 +148,7 @@ func (c *ColabManager) ValidateAccountName(name string) error {
 }
 
 func (c *ColabManager) ListAccountNames() ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(c.baseDir, "accounts"))
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for _, e := range entries {
-		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") && !strings.HasPrefix(e.Name(), "_") {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-	return names, nil
+	return []string{"acc1"}, nil
 }
 
 func (c *ColabManager) RefreshAccount(ctx context.Context, acc string) AccountStatus {
