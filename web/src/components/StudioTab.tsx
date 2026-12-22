@@ -1,9 +1,7 @@
-import React from 'react'
-import { fmtBytes } from '../api'
+import React, { useEffect, useMemo } from 'react'
 
 export default function StudioTab({
   accounts,
-  ckptList,
   gen,
   setGen,
   onGenerate,
@@ -14,38 +12,84 @@ export default function StudioTab({
   isPending,
 }) {
   const runningGenJob = jobs.find((j) => j.type === 'generate' && j.status === 'running')
+
+  const onlineSessions = useMemo(() => {
+    const out = []
+    for (const a of accounts || []) {
+      for (const s of a.sessions || []) {
+        if (!s.orphan) {
+          out.push({
+            key: `${a.name}/${s.name}`,
+            account: a.name,
+            sid: s.name,
+            hardware: s.hardware || '',
+            agentOnline: !!s.agent_online,
+            comfyRunning: !!s.comfy_running,
+          })
+        }
+      }
+    }
+    return out
+  }, [accounts])
+
+  const selectedKey = gen.account && gen.sid ? `${gen.account}/${gen.sid}` : ''
+
+  useEffect(() => {
+    if (selectedKey && onlineSessions.some((s) => s.key === selectedKey)) return
+    const preferred = onlineSessions.find((s) => s.agentOnline) || onlineSessions[0]
+    if (preferred) {
+      setGen((prev) => ({
+        ...prev,
+        account: preferred.account,
+        sid: preferred.sid,
+        hardware: preferred.hardware || prev.hardware,
+      }))
+    }
+  }, [onlineSessions, selectedKey, setGen])
+
   return (
     <div className="grid-2">
       <form className="card" onSubmit={onGenerate}>
         <h2>ComfyUI 文生图</h2>
         <div className="row field">
           <div>
-            <label>算力账号</label>
-            <select value={gen.account} onChange={(e) => setGen({ ...gen, account: e.target.value })}>
-              {accounts.map((a) => (
-                <option key={a.name} value={a.name}>{a.name}</option>
-              ))}
+            <label>内置模板</label>
+            <select
+              value={gen.template || 'z-image-turbo'}
+              onChange={(e) => setGen({ ...gen, template: e.target.value })}
+            >
+              <option value="z-image-turbo">Z-Image Turbo 文生图</option>
             </select>
           </div>
           <div>
-            <label>硬件规格</label>
-            <select value={gen.hardware} onChange={(e) => setGen({ ...gen, hardware: e.target.value })}>
-              <option value="T4">T4 GPU (免费推荐)</option>
-              <option value="L4">L4 GPU (Pro)</option>
-              <option value="A100">A100 GPU (Pro+)</option>
-              <option value="CPU">CPU (无卡测试)</option>
+            <label>执行会话 (Session)</label>
+            <select
+              value={selectedKey}
+              onChange={(e) => {
+                const picked = onlineSessions.find((s) => s.key === e.target.value)
+                if (picked) {
+                  setGen({ ...gen, account: picked.account, sid: picked.sid, hardware: picked.hardware || gen.hardware })
+                } else {
+                  setGen({ ...gen, sid: '' })
+                }
+              }}
+              required
+            >
+              {onlineSessions.length === 0 && <option value="">暂无可用会话</option>}
+              {onlineSessions.map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.key} ({s.hardware || '未知'}{s.agentOnline ? ' · 在线' : ' · 离线'}{s.comfyRunning ? ' · ComfyUI运行中' : ''})
+                </option>
+              ))}
             </select>
           </div>
         </div>
 
-        <div className="field">
-          <label>底模 (AI_Studio/models/checkpoints)</label>
-          <select value={gen.checkpoint} onChange={(e) => setGen({ ...gen, checkpoint: e.target.value })}>
-            {ckptList.length === 0 && <option value={gen.checkpoint}>{gen.checkpoint}</option>}
-            {ckptList.map((m) => (
-              <option key={m.id} value={m.name}>{m.name} ({fmtBytes(m.size_bytes)})</option>
-            ))}
-          </select>
+        <div className="hint" style={{ marginBottom: 12, lineHeight: 1.5 }}>
+          通过所选会话直接调用 ComfyUI CLI/API 执行；所需模型：
+          <code>z_image_turbo_int8_convrot.safetensors</code>、
+          <code>qwen_3_4b_fp8_mixed.safetensors</code>、
+          <code>ae.safetensors</code>。若环境未搭建、缺少模型或 ComfyUI 未启动，将直接返回具体报错。
         </div>
 
         <div className="field">
@@ -54,8 +98,8 @@ export default function StudioTab({
         </div>
 
         <div className="field">
-          <label>反向提示词 (Negative Prompt)</label>
-          <textarea rows={2} value={gen.neg_prompt} onChange={(e) => setGen({ ...gen, neg_prompt: e.target.value })} />
+          <label>反向提示词 (可选)</label>
+          <textarea rows={2} value={gen.neg_prompt} onChange={(e) => setGen({ ...gen, neg_prompt: e.target.value })} placeholder="Z-Image Turbo 通常可留空" />
         </div>
 
         <div className="row field">
@@ -82,16 +126,13 @@ export default function StudioTab({
             <label>Seed (-1 随机)</label>
             <input type="number" value={gen.seed} onChange={(e) => setGen({ ...gen, seed: e.target.value })} />
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 20 }}>
-            <input
-              type="checkbox"
-              style={{ width: 16, height: 16 }}
-              checked={gen.auto_stop}
-              onChange={(e) => setGen({ ...gen, auto_stop: e.target.checked })}
-            />
-            <span style={{ fontSize: 13 }}>生成完自动停机省额度</span>
-          </div>
         </div>
+
+        {onlineSessions.length === 0 && (
+          <div className="err-text" style={{ marginBottom: 10 }}>
+            当前没有可用会话，请先前往「账号与会话」启动一个 Colab 会话。
+          </div>
+        )}
 
         {runningGenJob ? (
           <button
@@ -104,8 +145,17 @@ export default function StudioTab({
             {isPending(`job:cancel:${runningGenJob.id}`) ? '取消中...' : '取消当前生成任务'}
           </button>
         ) : (
-          <button className="btn btn-primary" style={{ width: '100%' }} type="submit" disabled={isPending('job:generate')}>
-            {isPending('job:generate') ? '提交中...' : `开始生成（走 ${gen.account} · ${gen.hardware}）`}
+          <button
+            className="btn btn-primary"
+            style={{ width: '100%' }}
+            type="submit"
+            disabled={isPending('job:generate') || !selectedKey}
+          >
+            {isPending('job:generate')
+              ? '提交中...'
+              : selectedKey
+                ? `开始生成（${selectedKey}）`
+                : '请先选择执行会话'}
           </button>
         )}
       </form>

@@ -28,7 +28,9 @@ type Job struct {
 }
 
 type GenerateRequest struct {
+	Template   string  `json:"template"`
 	Account    string  `json:"account"`
+	SID        string  `json:"sid"`
 	Hardware   string  `json:"hardware"`
 	Checkpoint string  `json:"checkpoint"`
 	Prompt     string  `json:"prompt"`
@@ -276,6 +278,46 @@ func (jm *JobManager) StartGenerate(req GenerateRequest) (*Job, error) {
 	if err := jm.colab.ValidateAccountName(req.Account); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(req.Template) == "" {
+		req.Template = "z-image-turbo"
+	}
+	if req.Template == "z-image-turbo" {
+		req.SID = strings.TrimSpace(req.SID)
+		if req.SID == "" {
+			return nil, fmt.Errorf("请先选择一个执行会话 (Session)")
+		}
+		if req.Width <= 0 {
+			req.Width = 1024
+		}
+		if req.Height <= 0 {
+			req.Height = 1024
+		}
+		if req.Steps <= 0 {
+			req.Steps = 8
+		}
+		if req.CFG <= 0 {
+			req.CFG = 1.0
+		}
+		if req.Seed < 0 {
+			req.Seed = rand.Int64N(2147483647)
+		}
+		j := &Job{
+			ID:        fmt.Sprintf("gen-%d", time.Now().UnixMilli()),
+			Type:      "generate",
+			Account:   req.Account,
+			Hardware:  req.SID,
+			Status:    "running",
+			Summary:   fmt.Sprintf("[z-image · %s/%s] %s", req.Account, req.SID, truncate(req.Prompt, 42)),
+			CreatedAt: time.Now().Format(time.RFC3339),
+		}
+		jm.mu.Lock()
+		jm.jobs = append([]*Job{j}, jm.jobs...)
+		jm.saveLocked()
+		jm.mu.Unlock()
+
+		go jm.executeZImageTemplate(j, req)
+		return j, nil
+	}
 	if req.Checkpoint == "" {
 		req.Checkpoint = "v1-5-pruned-emaonly-fp16.safetensors"
 	}
@@ -314,6 +356,256 @@ func (jm *JobManager) StartGenerate(req GenerateRequest) (*Job, error) {
 
 	go jm.executeGenerate(j, req)
 	return j, nil
+}
+
+func (jm *JobManager) executeZImageTemplate(j *Job, req GenerateRequest) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	jm.registerCancel(j.ID, cancel)
+	defer func() {
+		cancel()
+		jm.clearCancel(j.ID)
+	}()
+
+	key := req.Account + "/" + req.SID
+	jm.appendLog(j, fmt.Sprintf("=== 使用内置模板 Z-Image Turbo，目标会话: %s ===", key))
+	if !jm.tunnels.IsConnected(key) {
+		jm.finish(j, "failed", fmt.Sprintf("会话 %s 的 Agent 未在线，请先在「账号与会话」启动会话", key))
+		return
+	}
+
+	prefix := fmt.Sprintf("z_image_%d", req.Seed)
+	workflow := map[string]any{
+		"1": map[string]any{
+			"class_type": "UNETLoader",
+			"inputs": map[string]any{
+				"unet_name":    "z_image_turbo_int8_convrot.safetensors",
+				"weight_dtype": "default",
+			},
+		},
+		"2": map[string]any{
+			"class_type": "CLIPLoader",
+			"inputs": map[string]any{
+				"clip_name": "qwen_3_4b_fp8_mixed.safetensors",
+				"type":      "lumina2",
+			},
+		},
+		"3": map[string]any{
+			"class_type": "VAELoader",
+			"inputs": map[string]any{
+				"vae_name": "ae.safetensors",
+			},
+		},
+		"4": map[string]any{
+			"class_type": "ModelSamplingAuraFlow",
+			"inputs": map[string]any{
+				"model": []any{"1", 0},
+				"shift": 3.0,
+			},
+		},
+		"5": map[string]any{
+			"class_type": "CLIPTextEncode",
+			"inputs": map[string]any{
+				"clip": []any{"2", 0},
+				"text": req.Prompt,
+			},
+		},
+		"6": map[string]any{
+			"class_type": "CLIPTextEncode",
+			"inputs": map[string]any{
+				"clip": []any{"2", 0},
+				"text": req.NegPrompt,
+			},
+		},
+		"7": map[string]any{
+			"class_type": "EmptySD3LatentImage",
+			"inputs": map[string]any{
+				"width":      req.Width,
+				"height":     req.Height,
+				"batch_size": 1,
+			},
+		},
+		"8": map[string]any{
+			"class_type": "KSampler",
+			"inputs": map[string]any{
+				"model":        []any{"4", 0},
+				"positive":     []any{"5", 0},
+				"negative":     []any{"6", 0},
+				"latent_image": []any{"7", 0},
+				"seed":         req.Seed,
+				"steps":        req.Steps,
+				"cfg":          req.CFG,
+				"sampler_name": "res_multistep",
+				"scheduler":    "simple",
+				"denoise":      1.0,
+			},
+		},
+		"9": map[string]any{
+			"class_type": "VAEDecode",
+			"inputs": map[string]any{
+				"samples": []any{"8", 0},
+				"vae":     []any{"3", 0},
+			},
+		},
+		"10": map[string]any{
+			"class_type": "SaveImage",
+			"inputs": map[string]any{
+				"filename_prefix": prefix,
+				"images":          []any{"9", 0},
+			},
+		},
+	}
+	wfBytes, err := json.Marshal(workflow)
+	if err != nil {
+		jm.finish(j, "failed", "序列化工作流失败: "+err.Error())
+		return
+	}
+
+	wfFile := fmt.Sprintf("/tmp/z_image_%s.json", j.ID)
+	script := fmt.Sprintf(`python3 - <<'PYEOF'
+import json, os, sys, time, urllib.request, urllib.error
+
+comfy_dir = "/content/ComfyUI"
+if not os.path.isdir(comfy_dir):
+    print("ERROR: 未搭建 ComfyUI 环境（未找到 /content/ComfyUI），请先在「账号与会话」点击「安装 ComfyUI」", flush=True)
+    sys.exit(1)
+
+required = [
+    ("diffusion_models", "z_image_turbo_int8_convrot.safetensors"),
+    ("text_encoders", "qwen_3_4b_fp8_mixed.safetensors"),
+    ("vae", "ae.safetensors"),
+]
+missing = []
+for sub, name in required:
+    p = os.path.join(comfy_dir, "models", sub, name)
+    if not os.path.isfile(p):
+        missing.append(f"models/{sub}/{name}")
+if missing:
+    print("ERROR: 缺少 Z-Image Turbo 所需模型文件: " + ", ".join(missing) + "（请先从网盘导入到当前会话）", flush=True)
+    sys.exit(1)
+
+wf_path = %q
+with open(wf_path, "w", encoding="utf-8") as f:
+    f.write(%q)
+print(f"已写入工作流: {wf_path}", flush=True)
+
+base = "http://127.0.0.1:8188"
+try:
+    with urllib.request.urlopen(base + "/system_stats", timeout=5) as r:
+        if r.status != 200:
+            raise RuntimeError(f"HTTP {r.status}")
+except Exception as e:
+    print(f"ERROR: ComfyUI 服务未运行（无法连接 127.0.0.1:8188: {e}），请先在会话中启动 ComfyUI", flush=True)
+    sys.exit(1)
+
+with open(wf_path, "r", encoding="utf-8") as f:
+    wf = json.load(f)
+
+req = urllib.request.Request(
+    base + "/prompt",
+    data=json.dumps({"prompt": wf}).encode("utf-8"),
+    headers={"Content-Type": "application/json"},
+    method="POST",
+)
+try:
+    with urllib.request.urlopen(req, timeout=30) as r:
+        res = json.loads(r.read().decode("utf-8"))
+except urllib.error.HTTPError as e:
+    body = e.read().decode("utf-8", errors="replace")
+    print(f"ERROR: ComfyUI 拒绝执行工作流 (HTTP {e.code}): {body}", flush=True)
+    sys.exit(1)
+except Exception as e:
+    print(f"ERROR: 提交 ComfyUI 失败: {e}", flush=True)
+    sys.exit(1)
+
+pid = res.get("prompt_id", "")
+if not pid:
+    print(f"ERROR: ComfyUI 未返回 prompt_id: {res}", flush=True)
+    sys.exit(1)
+print(f"已提交 ComfyUI prompt_id={pid}，等待生成...", flush=True)
+
+t0 = time.time()
+for _ in range(360):
+    time.sleep(2)
+    try:
+        with urllib.request.urlopen(base + "/history/" + pid, timeout=10) as r:
+            h = json.loads(r.read().decode("utf-8"))
+    except Exception:
+        continue
+    item = h.get(pid)
+    if not item:
+        continue
+    st = item.get("status", {})
+    if st.get("status_str") == "error":
+        print(f"ERROR: ComfyUI 执行失败: {json.dumps(st.get('messages', st), ensure_ascii=False)}", flush=True)
+        sys.exit(1)
+    outputs = item.get("outputs", {})
+    for nid, out in outputs.items():
+        imgs = out.get("images") or []
+        if imgs:
+            im = imgs[0]
+            sub = im.get("subfolder", "")
+            fn = im.get("filename", "")
+            rel = f"{sub}/{fn}" if sub else fn
+            print(f"完成，耗时 {time.time()-t0:.1f}s", flush=True)
+            print(f"OUTPUT_FILE=/content/ComfyUI/output/{rel}", flush=True)
+            sys.exit(0)
+    if st.get("completed"):
+        print(f"ERROR: ComfyUI 任务已完成但未返回图片输出", flush=True)
+        sys.exit(1)
+
+print("ERROR: 等待 ComfyUI 出图超时 (12 分钟)", flush=True)
+sys.exit(1)
+PYEOF`, wfFile, string(wfBytes))
+
+	jm.appendLog(j, fmt.Sprintf("检查环境并提交 Z-Image Turbo (%dx%d, steps=%d, cfg=%.1f, seed=%d)...", req.Width, req.Height, req.Steps, req.CFG, req.Seed))
+	ev, err := jm.tunnels.RunAgentRPC(ctx, key, map[string]any{
+		"action": "shell_exec",
+		"script": script,
+	})
+	if err != nil {
+		if ctx.Err() == context.Canceled {
+			jm.finish(j, "canceled", "任务已取消")
+			return
+		}
+		jm.finish(j, "failed", "执行远程命令失败: "+err.Error())
+		return
+	}
+	stdout, _ := ev.Data["stdout"].(string)
+	stderr, _ := ev.Data["stderr"].(string)
+	exitCode := 0
+	if ec, ok := ev.Data["exit_code"].(float64); ok {
+		exitCode = int(ec)
+	}
+	if strings.TrimSpace(stdout) != "" {
+		jm.appendLog(j, strings.TrimSpace(stdout))
+	}
+	if strings.TrimSpace(stderr) != "" {
+		jm.appendLog(j, strings.TrimSpace(stderr))
+	}
+	if exitCode != 0 {
+		errMsg := "Z-Image Turbo 执行失败"
+		for _, line := range strings.Split(stdout+"\n"+stderr, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "ERROR:") {
+				errMsg = strings.TrimSpace(strings.TrimPrefix(line, "ERROR:"))
+				break
+			}
+		}
+		jm.finish(j, "failed", errMsg)
+		return
+	}
+	outPath := ""
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "OUTPUT_FILE=") {
+			outPath = strings.TrimPrefix(line, "OUTPUT_FILE=")
+		}
+	}
+	jm.mu.Lock()
+	j.OutputPath = outPath
+	jm.saveLocked()
+	jm.mu.Unlock()
+	jm.finish(j, "succeeded", "")
 }
 
 func (jm *JobManager) executeGenerate(j *Job, req GenerateRequest) {

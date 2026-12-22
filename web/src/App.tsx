@@ -96,15 +96,17 @@ export default function App() {
 
   // Studio form
   const [gen, setGen] = useState({
+    template: 'z-image-turbo',
     account: 'acc1',
+    sid: '',
     hardware: 'T4',
     checkpoint: 'v1-5-pruned-emaonly-fp16.safetensors',
     prompt: 'a cozy cyberpunk ramen shop in Tokyo at night, neon reflections, masterpiece, detailed',
-    neg_prompt: 'blurry, low quality, watermark, deformed',
-    width: 512,
-    height: 512,
-    steps: 20,
-    cfg: 7.0,
+    neg_prompt: '',
+    width: 1024,
+    height: 1024,
+    steps: 8,
+    cfg: 1.0,
     seed: -1,
     auto_stop: false,
   })
@@ -1255,7 +1257,6 @@ export default function App() {
         {tab === 'studio' && (
           <StudioTab
             accounts={accounts}
-            ckptList={ckptList}
             gen={gen}
             setGen={setGen}
             onGenerate={onGenerate}
