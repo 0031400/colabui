@@ -114,6 +114,37 @@ export default function AdminPanel({
     })
   }
 
+  async function onDeleteJob(jobId: string) {
+    return runAction(`job:del:${jobId}`, async () => {
+      try {
+        await api(`/api/admin/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' })
+        setJobs((prev) => prev.filter((x) => x.id !== jobId))
+      } catch (err: any) {
+        alert(err.message)
+      }
+    })
+  }
+
+  async function onClearFinishedJobs(type = '') {
+    return runAction('jobs:clear_dl', async () => {
+      try {
+        await api('/api/admin/jobs/clear-finished', {
+          method: 'POST',
+          body: JSON.stringify({ type }),
+        })
+        setJobs((prev) =>
+          prev.filter((j) => {
+            const finished = j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled'
+            const typeMatch = !type || j.type === type
+            return !(finished && typeMatch)
+          }),
+        )
+      } catch (err: any) {
+        alert(err.message)
+      }
+    })
+  }
+
   async function onCancelJob(jobId: string) {
     return runAction(`job:cancel:${jobId}`, async () => {
       try {
@@ -240,6 +271,8 @@ export default function AdminPanel({
           latestDlJob={latestDlJob}
           dlJobs={jobs.filter((j) => j.type === 'download')}
           onCancelJob={onCancelJob}
+          onDeleteJob={onDeleteJob}
+          onClearFinishedJobs={onClearFinishedJobs}
           isPending={isPending}
         />
       </main>
