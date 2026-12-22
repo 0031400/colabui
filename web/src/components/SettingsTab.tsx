@@ -332,50 +332,11 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
                 placeholder="ColabUI"
               />
             </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>成品输出子目录（固定）</label>
-              <input
-                value={storage.outputs_subpath || 'outputs'}
-                readOnly
-                disabled
-                style={{ opacity: 0.65, cursor: 'not-allowed' }}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>自定义工作流子目录（固定）</label>
-              <input
-                value={storage.workflows_subpath || 'workflows'}
-                readOnly
-                disabled
-                style={{ opacity: 0.65, cursor: 'not-allowed' }}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>转写文本子目录（固定）</label>
-              <input
-                value={storage.transcripts_subpath || 'transcripts'}
-                readOnly
-                disabled
-                style={{ opacity: 0.65, cursor: 'not-allowed' }}
-              />
-            </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 14, flexWrap: 'wrap', gap: 10 }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                style={{ width: 'auto' }}
-                checked={!!storage.auto_sync_outputs}
-                onChange={(e) => setStorage({ ...storage, auto_sync_outputs: e.target.checked })}
-              />
-              <span>自动同步个人成品与工作流到该 Drive 路径</span>
-            </label>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', marginTop: 14, gap: 10 }}>
             <button className="btn btn-sm btn-primary" disabled={savingStorage} onClick={saveStorage}>
-              {savingStorage ? '保存并初始化中...' : '保存并初始化 Drive 目录'}
+              {savingStorage ? '保存中...' : '保存'}
             </button>
           </div>
 
@@ -395,10 +356,6 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
             <p style={{ fontSize: 13, color: 'var(--muted)', marginTop: 0 }}>
               仅申请 <code>openid</code> + <code>userinfo.email</code> + <code>colaboratory</code>，不包含 Drive 或 GCP 权限。
             </p>
-            <div style={{ marginBottom: 10 }}>
-              <label style={{ display: 'block', fontSize: 12.5, marginBottom: 4 }}>账号别名</label>
-              <input value={colabAlias} onChange={(e) => setColabAlias(e.target.value)} disabled={colabBusy} />
-            </div>
             {colabUrl && (
               <div style={{ marginBottom: 12 }}>
                 <div style={{ fontSize: 12.5, marginBottom: 4 }}>第 1 步：打开授权链接并选择要绑定的 Google 账号</div>
