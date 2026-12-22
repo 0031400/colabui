@@ -27,7 +27,6 @@ export default function AccountsTab({
   isPending,
 }) {
   const [toolModal, setToolModal] = useState(null) // { account, sid, initialTab }
-  const runningComfyJob = jobs.find((j) => j.type === 'comfy_start' && j.status === 'running')
 
   return (
     <div>
@@ -42,25 +41,6 @@ export default function AccountsTab({
           </button>
         </div>
       </div>
-
-      {runningComfyJob && (
-        <div className="card" style={{ marginBottom: 16 }}>
-          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <strong>{runningComfyJob.summary}</strong>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span className="badge badge-amber">启动中</span>
-              <button
-                className="btn btn-sm btn-danger"
-                disabled={isPending(`job:cancel:${runningComfyJob.id}`)}
-                onClick={() => onCancelJob(runningComfyJob.id)}
-              >
-                {isPending(`job:cancel:${runningComfyJob.id}`) ? '取消中...' : '取消启动'}
-              </button>
-            </div>
-          </div>
-          <div className="log-box" style={{ maxHeight: 160 }}>{runningComfyJob.logs || '正在准备 ComfyUI 环境...'}</div>
-        </div>
-      )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {accounts.length === 0 && auth?.authMode === 'google' && (
@@ -129,12 +109,6 @@ export default function AccountsTab({
                   <option value="A100">A100 GPU</option>
                   <option value="CPU">CPU</option>
                 </select>
-                <input
-                  style={{ width: 130, flex: '0 0 auto', padding: '5px 8px' }}
-                  placeholder="会话ID (默认 0,1...)"
-                  value={spec.sid}
-                  onChange={(e) => setNewSess((p) => ({ ...p, [a.name]: { ...spec, sid: e.target.value } }))}
-                />
                 <button
                   className="btn btn-sm btn-primary"
                   style={{ flex: '0 0 auto' }}
@@ -153,10 +127,6 @@ export default function AccountsTab({
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   {a.sessions.map((s) => {
-                    const sessComfyJob = jobs.find(
-                      (j) => j.type === 'comfy_start' && j.status === 'running' && j.account === a.name && j.hardware === `session:${s.name}`
-                    )
-                    const comfyBusy = isPending(`sess:comfy:${a.name}/${s.name}`)
                     const tunnelBusy = isPending(`sess:tunnel:${a.name}/${s.name}`)
                     const delKey = `sess:del:${a.name}/${s.orphan ? s.endpoint : s.name}`
 
@@ -172,11 +142,6 @@ export default function AccountsTab({
                                 {s.agent_online ? '● Agent 在线' : '○ 连接中'}
                               </span>
                             )}
-                            {!s.orphan && (
-                              <span className={`badge ${s.comfy_running ? 'badge-green' : ''}`}>
-                                {s.comfy_running ? 'ComfyUI 运行中' : 'ComfyUI 未启动'}
-                              </span>
-                            )}
                             {!s.orphan && s.keepalive_enabled && (
                               <span
                                 className={`badge ${s.keepalive_error ? 'badge-red' : 'badge-green'}`}
@@ -188,35 +153,6 @@ export default function AccountsTab({
                           </div>
 
                           <div className="toolbar">
-                            {!s.orphan && s.tunnel_connected && s.proxy_path && (
-                              <a
-                                className="btn btn-sm btn-primary"
-                                href={s.proxy_path}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                style={{ textDecoration: 'none' }}
-                              >
-                                打开 ComfyUI ↗
-                              </a>
-                            )}
-                            {!s.orphan && sessComfyJob && (
-                              <button
-                                className="btn btn-sm btn-danger"
-                                disabled={isPending(`job:cancel:${sessComfyJob.id}`)}
-                                onClick={() => onCancelJob(sessComfyJob.id)}
-                              >
-                                {isPending(`job:cancel:${sessComfyJob.id}`) ? '取消中...' : '取消启动'}
-                              </button>
-                            )}
-                            {!s.orphan && !sessComfyJob && !s.comfy_running && (
-                              <button
-                                className="btn btn-sm btn-primary"
-                                disabled={comfyBusy}
-                                onClick={() => onStartComfyUI(a.name, s.name)}
-                              >
-                                {comfyBusy ? '开启中...' : '开启 ComfyUI'}
-                              </button>
-                            )}
                             <button
                               className="btn btn-sm btn-danger"
                               disabled={isPending(delKey)}
@@ -276,11 +212,6 @@ export default function AccountsTab({
                             </div>
 
                             <div className="toolbar">
-                              {s.comfy_running && !sessComfyJob && (
-                                <button className="btn btn-sm" disabled={comfyBusy} onClick={() => onStopComfyUI(a.name, s.name)}>
-                                  {comfyBusy ? '停止中...' : '停止 ComfyUI'}
-                                </button>
-                              )}
                               <button
                                 className="btn btn-sm"
                                 disabled={tunnelBusy}

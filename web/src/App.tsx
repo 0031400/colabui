@@ -851,33 +851,18 @@ export default function App() {
     })
   }
 
+  const isAdminRoute = window.location.pathname.startsWith('/admin')
+
   if (auth.loading) return <div className="login-wrap">加载中...</div>
 
-  if (!auth.authenticated) {
+  if (isAdminRoute && !auth.authenticated) {
     return (
       <div className="login-wrap">
         <form className="login-card" onSubmit={onLogin}>
-          <h1>ColabUI Studio</h1>
-          <p>多账号云端 ComfyUI 与 Whisper 控制台</p>
-
-          {auth.googleOAuthEnabled && (
-            <div style={{ marginBottom: 18 }}>
-              <a
-                href="/auth/google/login"
-                className="btn btn-primary"
-                style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, textDecoration: 'none', boxSizing: 'border-box' }}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.24-.92 2.29-1.96 2.99v2.48h3.17c1.86-1.71 2.93-4.23 2.93-7.21 0-.69-.06-1.36-.23-1.24z"/><path d="M12.17 22c2.65 0 4.88-.88 6.51-2.38l-3.17-2.48c-.88.59-2 .94-3.34.94-2.57 0-4.74-1.73-5.52-4.06H3.38v2.56C5 19.8 8.33 22 12.17 22z"/><path d="M6.65 14.02a5.88 5.88 0 0 1 0-3.74V7.72H3.38a9.98 9.98 0 0 0 0 8.86l3.27-2.56z"/><path d="M12.17 6.22c1.44 0 2.74.5 3.76 1.47l2.82-2.82C17.04 3.28 14.82 2.3 12.17 2.3 8.33 2.3 5 4.5 3.38 7.72l3.27 2.56c.78-2.33 2.95-4.06 5.52-4.06z"/></svg>
-                <span>使用 Google 账号登录</span>
-              </a>
-              <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--muted)', margin: '14px 0 8px' }}>
-                或使用本地管理员密码登录
-              </div>
-            </div>
-          )}
-
+          <h1>ColabUI Admin</h1>
+          <p>本地管理员入口（与用户控制台 /console 分离）</p>
           <div className="field">
-            <label>用户名</label>
+            <label>管理员用户名</label>
             <input
               value={loginForm.username}
               onChange={(e) => setLoginForm({ ...loginForm, username: e.target.value })}
@@ -886,7 +871,7 @@ export default function App() {
             />
           </div>
           <div className="field">
-            <label>密码</label>
+            <label>管理员密码</label>
             <input
               type="password"
               value={loginForm.password}
@@ -896,10 +881,58 @@ export default function App() {
             />
           </div>
           {loginErr && <div className="err-text">{loginErr}</div>}
-          <button className={auth.googleOAuthEnabled ? 'btn' : 'btn btn-primary'} style={{ width: '100%', marginTop: 14 }} type="submit" disabled={isPending('auth:login')}>
-            {isPending('auth:login') ? '登录中...' : '登录控制台'}
+          <button className="btn btn-primary" style={{ width: '100%', marginTop: 14 }} type="submit" disabled={isPending('auth:login')}>
+            {isPending('auth:login') ? '登录中...' : '登录管理后台'}
           </button>
+          <div style={{ textAlign: 'center', marginTop: 12 }}>
+            <a href="/console" style={{ fontSize: 12.5, color: 'var(--muted)' }}>前往用户控制台 /console</a>
+          </div>
         </form>
+      </div>
+    )
+  }
+
+  if (isAdminRoute && auth.authenticated) {
+    return (
+      <div className="login-wrap">
+        <div className="login-card" style={{ textAlign: 'center' }}>
+          <h1 style={{ marginBottom: 6 }}>本地管理后台</h1>
+          <p style={{ marginBottom: 20 }}>当前账号：{auth.username}（功能预留，暂未开放）</p>
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+            <a href="/console" className="btn btn-primary btn-sm" style={{ textDecoration: 'none' }}>前往 /console</a>
+            <button className="btn btn-sm btn-danger" onClick={onLogout} disabled={isPending('auth:logout')}>
+              {isPending('auth:logout') ? '退出中...' : '退出登录'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (!auth.authenticated) {
+    return (
+      <div className="login-wrap">
+        <div className="login-card">
+          <h1>ColabUI Studio</h1>
+          <p>多账号云端 ComfyUI 与 Whisper 控制台</p>
+
+          {auth.googleOAuthEnabled ? (
+            <div style={{ marginTop: 16 }}>
+              <a
+                href="/auth/google/login"
+                className="btn btn-primary"
+                style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, textDecoration: 'none', boxSizing: 'border-box' }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.24-.92 2.29-1.96 2.99v2.48h3.17c1.86-1.71 2.93-4.23 2.93-7.21 0-.69-.06-1.36-.23-1.24z"/><path d="M12.17 22c2.65 0 4.88-.88 6.51-2.38l-3.17-2.48c-.88.59-2 .94-3.34.94-2.57 0-4.74-1.73-5.52-4.06H3.38v2.56C5 19.8 8.33 22 12.17 22z"/><path d="M6.65 14.02a5.88 5.88 0 0 1 0-3.74V7.72H3.38a9.98 9.98 0 0 0 0 8.86l3.27-2.56z"/><path d="M12.17 6.22c1.44 0 2.74.5 3.76 1.47l2.82-2.82C17.04 3.28 14.82 2.3 12.17 2.3 8.33 2.3 5 4.5 3.38 7.72l3.27 2.56c.78-2.33 2.95-4.06 5.52-4.06z"/></svg>
+                <span>使用 Google 账号登录</span>
+              </a>
+            </div>
+          ) : (
+            <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 12 }}>
+              Google 登录尚未配置，请使用 <a href="/admin">/admin</a> 本地管理员入口。
+            </div>
+          )}
+        </div>
       </div>
     )
   }

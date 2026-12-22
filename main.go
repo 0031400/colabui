@@ -1535,6 +1535,8 @@ func main() {
 	}
 	mux.HandleFunc("GET /console", serveConsole)
 	mux.HandleFunc("GET /console/", serveConsole)
+	mux.HandleFunc("GET /admin", serveConsole)
+	mux.HandleFunc("GET /admin/", serveConsole)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		clean := filepath.Clean(r.URL.Path)

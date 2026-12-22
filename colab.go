@@ -277,7 +277,7 @@ func (c *ColabManager) StartSession(ctx context.Context, acc, sessionName, gpu s
 		return "", "", err
 	}
 	sessionName = strings.TrimSpace(sessionName)
-	if sessionName == "" {
+	if _, _, isUser := parseUserScopedAccount(acc); isUser || sessionName == "" {
 		sessionName = c.NextSessionID(acc)
 	}
 	if !validSIDRe.MatchString(sessionName) {
