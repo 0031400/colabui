@@ -99,20 +99,25 @@ input:focus, select:focus, textarea:focus {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 8px 14px;
-  border-radius: 999px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
   cursor: pointer;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
-  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease, transform 0.08s ease;
   white-space: nowrap;
+  flex: 0 0 auto;
 }
 .btn:hover:not(:disabled) {
   background: var(--panel-2);
   border-color: var(--border);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 .btn:disabled {
   opacity: 0.45;
@@ -127,6 +132,15 @@ input:focus, select:focus, textarea:focus {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
 }
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--panel-2);
+  color: var(--text);
+}
 .btn-danger {
   background: transparent;
   border-color: var(--red-border);
@@ -136,7 +150,8 @@ input:focus, select:focus, textarea:focus {
   background: var(--red-bg);
 }
 .btn-sm {
-  padding: 5px 12px;
+  height: 29px;
+  padding: 0 11px;
   font-size: 12.5px;
 }
 
@@ -424,14 +439,16 @@ input:focus, select:focus, textarea:focus {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 9px;
-  border-radius: 999px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
   font-size: 11.5px;
   font-weight: 500;
   background: var(--panel-2);
   border: 1px solid var(--border-subtle);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .badge-green { background: var(--green-bg); border-color: var(--green-border); color: var(--green-fg); }
 .badge-amber { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber-fg); }
@@ -540,8 +557,11 @@ input:focus, select:focus, textarea:focus {
   margin-bottom: 14px;
 }
 .pill {
-  padding: 6px 13px;
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--muted);
@@ -549,6 +569,7 @@ input:focus, select:focus, textarea:focus {
   font-weight: 500;
   cursor: pointer;
   transition: all 0.14s ease;
+  white-space: nowrap;
 }
 .pill:hover {
   color: var(--text);
@@ -558,6 +579,105 @@ input:focus, select:focus, textarea:focus {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-fg);
+}
+
+/* Modern Layout Helpers */
+.flex-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.seg-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+}
+.seg-btn {
+  height: 26px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+  white-space: nowrap;
+}
+.seg-btn:hover { color: var(--text); }
+.seg-btn.active {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Structured Session Card */
+.session-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  transition: border-color 0.15s ease;
+}
+.session-card:hover {
+  border-color: var(--muted);
+}
+.session-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.session-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+.session-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.session-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .file-row {

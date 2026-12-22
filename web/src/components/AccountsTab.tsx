@@ -138,59 +138,55 @@ export default function AccountsTab({
                   暂无活跃会话
                 </div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {a.sessions.map((s) => (
-                    <div className="file-row" key={s.endpoint || s.name}>
-                      <div className="file-info">
-                        <div className="file-name" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <span>会话 <code>{s.name}</code></span>
-                          <span className="badge">{s.hardware}</span>
-                          {!s.orphan && (
-                            <span className={`badge ${s.agent_online ? 'badge-green' : 'badge-amber'}`}>
-                              {s.agent_online ? 'Agent 在线' : 'Agent 连接中'}
-                            </span>
-                          )}
-                          {!s.orphan && (
-                            <span className={`badge ${s.comfy_running ? 'badge-green' : ''}`}>
-                              {s.comfy_running ? 'ComfyUI 运行中' : 'ComfyUI 未启动'}
-                            </span>
-                          )}
-                          {!s.orphan && (
-                            <span className={`badge ${s.tunnel_connected ? 'badge-green' : s.tunnel_enabled ? 'badge-amber' : ''}`}>
-                              {s.tunnel_connected ? '转发已开启' : s.tunnel_enabled ? '转发等待连接' : '转发未开启'}
-                            </span>
-                          )}
-                          {!s.orphan && (
-                            <span className={`badge ${s.auto_sync_outputs !== false ? 'badge-green' : ''}`}>
-                              {s.auto_sync_outputs !== false ? '自动存档: 开' : '自动存档: 关'}
-                              {s.telemetry?.synced_outputs > 0 ? ` (${s.telemetry.synced_outputs})` : ''}
-                            </span>
-                          )}
-                          {!s.orphan && (
-                            <span
-                              className={`badge ${s.keepalive_error ? 'badge-red' : s.keepalive_enabled ? 'badge-green' : ''}`}
-                              title={s.keepalive_error || (s.keepalive_last_at ? `最近保活: ${s.keepalive_last_at}` : '每 4 分钟通过 colab exec 自动保活')}
-                            >
-                              {s.keepalive_enabled ? `保活: 开${s.keepalive_count > 0 ? ` (${s.keepalive_count})` : ''}` : '保活: 关'}
-                            </span>
-                          )}
-                        </div>
-                        <div className="file-sub">
-                          <span>Endpoint: {s.endpoint}</span>
-                          {s.telemetry?.gpu_name && (
-                            <span>GPU: {s.telemetry.gpu_name} ({s.telemetry.vram_used_mb}/{s.telemetry.vram_total_mb} MB)</span>
-                          )}
-                          {s.telemetry?.disk_free_gb > 0 && (
-                            <span>磁盘剩余: {s.telemetry.disk_free_gb.toFixed(1)} GB</span>
-                          )}
-                          {!s.orphan && s.proxy_path && <span>路径: <code>{s.proxy_path}</code></span>}
-                        </div>
-                      </div>
-                      <div className="file-actions" style={{ flexWrap: 'wrap' }}>
-                        {!s.orphan && (() => {
-                          const sessComfyJob = jobs.find((j) => j.type === 'comfy_start' && j.status === 'running' && j.account === a.name && j.hardware === `session:${s.name}`)
-                          if (sessComfyJob) {
-                            return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {a.sessions.map((s) => {
+                    const sessComfyJob = jobs.find(
+                      (j) => j.type === 'comfy_start' && j.status === 'running' && j.account === a.name && j.hardware === `session:${s.name}`
+                    )
+                    const comfyBusy = isPending(`sess:comfy:${a.name}/${s.name}`)
+                    const tunnelBusy = isPending(`sess:tunnel:${a.name}/${s.name}`)
+                    const delKey = `sess:del:${a.name}/${s.orphan ? s.endpoint : s.name}`
+
+                    return (
+                      <div className="session-card" key={s.endpoint || s.name}>
+                        {/* Row 1: Identity + Status | Primary Action */}
+                        <div className="session-head">
+                          <div className="session-title">
+                            <span>会话 <code>{s.name}</code></span>
+                            <span className="badge">{s.hardware}</span>
+                            {!s.orphan && (
+                              <span className={`badge ${s.agent_online ? 'badge-green' : 'badge-amber'}`}>
+                                {s.agent_online ? '● Agent 在线' : '○ 连接中'}
+                              </span>
+                            )}
+                            {!s.orphan && (
+                              <span className={`badge ${s.comfy_running ? 'badge-green' : ''}`}>
+                                {s.comfy_running ? 'ComfyUI 运行中' : 'ComfyUI 未启动'}
+                              </span>
+                            )}
+                            {!s.orphan && s.keepalive_enabled && (
+                              <span
+                                className={`badge ${s.keepalive_error ? 'badge-red' : 'badge-green'}`}
+                                title={s.keepalive_error || (s.keepalive_last_at ? `最近保活: ${s.keepalive_last_at}` : '每 4 分钟自动保活')}
+                              >
+                                保活{s.keepalive_count > 0 ? ` #${s.keepalive_count}` : ''}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="toolbar">
+                            {!s.orphan && s.tunnel_connected && s.proxy_path && (
+                              <a
+                                className="btn btn-sm btn-primary"
+                                href={s.proxy_path}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{ textDecoration: 'none' }}
+                              >
+                                打开 ComfyUI ↗
+                              </a>
+                            )}
+                            {!s.orphan && sessComfyJob && (
                               <button
                                 className="btn btn-sm btn-danger"
                                 disabled={isPending(`job:cancel:${sessComfyJob.id}`)}
@@ -198,99 +194,116 @@ export default function AccountsTab({
                               >
                                 {isPending(`job:cancel:${sessComfyJob.id}`) ? '取消中...' : '取消启动'}
                               </button>
-                            )
-                          }
-                          const comfyBusy = isPending(`sess:comfy:${a.name}/${s.name}`)
-                          return s.comfy_running ? (
-                            <button className="btn btn-sm" disabled={comfyBusy} onClick={() => onStopComfyUI(a.name, s.name)}>
-                              {comfyBusy ? '关闭中...' : '关闭 ComfyUI'}
+                            )}
+                            {!s.orphan && !sessComfyJob && !s.comfy_running && (
+                              <button
+                                className="btn btn-sm btn-primary"
+                                disabled={comfyBusy}
+                                onClick={() => onStartComfyUI(a.name, s.name)}
+                              >
+                                {comfyBusy ? '开启中...' : '开启 ComfyUI'}
+                              </button>
+                            )}
+                            <button
+                              className="btn btn-sm btn-danger"
+                              disabled={isPending(delKey)}
+                              onClick={() => onDeleteSession(a.name, s)}
+                            >
+                              {isPending(delKey) ? '删除中...' : '删除'}
                             </button>
-                          ) : (
-                            <button className="btn btn-sm btn-primary" disabled={comfyBusy} onClick={() => onStartComfyUI(a.name, s.name)}>
-                              {comfyBusy ? '开启中...' : '开启 ComfyUI'}
-                            </button>
-                          )
-                        })()}
-                        {!s.orphan && (() => {
-                          const tunnelBusy = isPending(`sess:tunnel:${a.name}/${s.name}`)
-                          return s.tunnel_enabled ? (
-                            <button className="btn btn-sm" disabled={tunnelBusy} onClick={() => onStopSessionTunnel(a.name, s.name)}>
-                              {tunnelBusy ? '关闭中...' : '关闭转发'}
-                            </button>
-                          ) : (
-                            <button className="btn btn-sm" disabled={tunnelBusy} onClick={() => onStartSessionTunnel(a.name, s.name)}>
-                              {tunnelBusy ? '开启中...' : '开启转发'}
-                            </button>
-                          )
-                        })()}
-                        {!s.orphan && s.tunnel_connected && s.proxy_path && (
-                          <a
-                            className="btn btn-sm btn-primary"
-                            href={s.proxy_path}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{ textDecoration: 'none' }}
-                          >
-                            打开 ComfyUI
-                          </a>
-                        )}
+                          </div>
+                        </div>
+
+                        {/* Row 2: Telemetry */}
+                        <div className="session-meta">
+                          <span>{s.endpoint}</span>
+                          {s.telemetry?.gpu_name && (
+                            <span>{s.telemetry.gpu_name} · {s.telemetry.vram_used_mb}/{s.telemetry.vram_total_mb} MB</span>
+                          )}
+                          {s.telemetry?.disk_free_gb > 0 && (
+                            <span>剩余磁盘 {s.telemetry.disk_free_gb.toFixed(1)} GB</span>
+                          )}
+                          {!s.orphan && (
+                            <span>
+                              自动存档：{s.auto_sync_outputs !== false ? '开' : '关'}
+                              {s.telemetry?.synced_outputs > 0 ? ` (${s.telemetry.synced_outputs})` : ''}
+                            </span>
+                          )}
+                          {!s.orphan && s.proxy_path && <span>路径：<code>{s.proxy_path}</code></span>}
+                        </div>
+
+                        {/* Row 3: Workbench & Controls */}
                         {!s.orphan && (
-                          <button
-                            className="btn btn-sm"
-                            disabled={isPending(`sess:outsync:${a.name}/${s.name}`)}
-                            onClick={() => onToggleOutputSync(a.name, s.name, s.auto_sync_outputs === false)}
-                          >
-                            {isPending(`sess:outsync:${a.name}/${s.name}`) ? '切换中...' : (s.auto_sync_outputs !== false ? '关闭存档' : '开启存档')}
-                          </button>
+                          <div className="session-toolbar">
+                            <div className="toolbar">
+                              {s.agent_online ? (
+                                <div className="seg-group">
+                                  <button
+                                    className="seg-btn"
+                                    onClick={() => setToolModal({ account: a.name, sid: s.name, initialTab: 'logs' })}
+                                  >
+                                    日志
+                                  </button>
+                                  <button
+                                    className="seg-btn"
+                                    onClick={() => setToolModal({ account: a.name, sid: s.name, initialTab: 'shell' })}
+                                  >
+                                    WebShell
+                                  </button>
+                                  <button
+                                    className="seg-btn"
+                                    onClick={() => setToolModal({ account: a.name, sid: s.name, initialTab: 'files' })}
+                                  >
+                                    文件
+                                  </button>
+                                </div>
+                              ) : (
+                                <span style={{ fontSize: 12, color: 'var(--muted)' }}>等待 Agent 上线后可使用工作台</span>
+                              )}
+                            </div>
+
+                            <div className="toolbar">
+                              {s.comfy_running && !sessComfyJob && (
+                                <button className="btn btn-sm" disabled={comfyBusy} onClick={() => onStopComfyUI(a.name, s.name)}>
+                                  {comfyBusy ? '停止中...' : '停止 ComfyUI'}
+                                </button>
+                              )}
+                              <button
+                                className="btn btn-sm"
+                                disabled={tunnelBusy}
+                                onClick={() => (s.tunnel_enabled ? onStopSessionTunnel(a.name, s.name) : onStartSessionTunnel(a.name, s.name))}
+                              >
+                                {tunnelBusy ? '切换中...' : (s.tunnel_enabled ? '转发：开' : '转发：关')}
+                              </button>
+                              <button
+                                className="btn btn-sm"
+                                disabled={isPending(`sess:outsync:${a.name}/${s.name}`)}
+                                onClick={() => onToggleOutputSync(a.name, s.name, s.auto_sync_outputs === false)}
+                              >
+                                {isPending(`sess:outsync:${a.name}/${s.name}`) ? '切换中...' : (s.auto_sync_outputs !== false ? '存档：开' : '存档：关')}
+                              </button>
+                              {s.agent_online && (
+                                <button
+                                  className="btn btn-sm"
+                                  disabled={isPending(`sess:outnow:${a.name}/${s.name}`)}
+                                  onClick={() => onSyncOutputsNow(a.name, s.name)}
+                                >
+                                  {isPending(`sess:outnow:${a.name}/${s.name}`) ? '存档中...' : '立即存档'}
+                                </button>
+                              )}
+                              <button
+                                className="btn btn-sm"
+                                disabled={isPending(`sess:keepalive:${a.name}/${s.name}`)}
+                                onClick={() => onToggleKeepalive(a.name, s.name, !s.keepalive_enabled)}
+                              >
+                                {isPending(`sess:keepalive:${a.name}/${s.name}`) ? '切换中...' : (s.keepalive_enabled ? '保活：开' : '保活：关')}
+                              </button>
+                            </div>
+                          </div>
                         )}
-                        {!s.orphan && (
-                          <button
-                            className="btn btn-sm"
-                            disabled={isPending(`sess:keepalive:${a.name}/${s.name}`)}
-                            onClick={() => onToggleKeepalive(a.name, s.name, !s.keepalive_enabled)}
-                          >
-                            {isPending(`sess:keepalive:${a.name}/${s.name}`) ? '切换中...' : (s.keepalive_enabled ? '关闭保活' : '开启保活')}
-                          </button>
-                        )}
-                        {!s.orphan && s.agent_online && (
-                          <>
-                            <button
-                              className="btn btn-sm"
-                              onClick={() => setToolModal({ account: a.name, sid: s.name, initialTab: 'logs' })}
-                            >
-                              日志
-                            </button>
-                            <button
-                              className="btn btn-sm"
-                              onClick={() => setToolModal({ account: a.name, sid: s.name, initialTab: 'shell' })}
-                            >
-                              WebShell
-                            </button>
-                            <button
-                              className="btn btn-sm"
-                              onClick={() => setToolModal({ account: a.name, sid: s.name, initialTab: 'files' })}
-                            >
-                              文件
-                            </button>
-                            <button
-                              className="btn btn-sm"
-                              disabled={isPending(`sess:outnow:${a.name}/${s.name}`)}
-                              onClick={() => onSyncOutputsNow(a.name, s.name)}
-                            >
-                              {isPending(`sess:outnow:${a.name}/${s.name}`) ? '存档中...' : '立即存档'}
-                            </button>
-                          </>
-                        )}
-                        <button
-                          className="btn btn-sm btn-danger"
-                          disabled={isPending(`sess:del:${a.name}/${s.orphan ? s.endpoint : s.name}`)}
-                          onClick={() => onDeleteSession(a.name, s)}
-                        >
-                          {isPending(`sess:del:${a.name}/${s.orphan ? s.endpoint : s.name}`) ? '删除中...' : '删除会话'}
-                        </button>
                       </div>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
             </div>

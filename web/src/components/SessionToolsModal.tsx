@@ -358,38 +358,38 @@ export default function SessionToolsModal({ session, onClose }) {
         style={{ width: 'min(1080px, 96vw)', maxWidth: 1080, height: 'min(84vh, 800px)', display: 'flex', flexDirection: 'column', gap: 12 }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <h3 style={{ margin: 0 }}>会话工作台：<code>{account}/{sid}</code></h3>
-            <div className="pill-bar" style={{ marginBottom: 0 }}>
-              <button className={`pill ${tab === 'logs' ? 'active' : ''}`} onClick={() => setTab('logs')}>日志</button>
-              <button className={`pill ${tab === 'shell' ? 'active' : ''}`} onClick={() => setTab('shell')}>WebShell</button>
-              <button className={`pill ${tab === 'files' ? 'active' : ''}`} onClick={() => setTab('files')}>文件管理</button>
+        <div className="modal-head">
+          <div className="toolbar" style={{ gap: 12 }}>
+            <h3 style={{ margin: 0, fontSize: 15 }}><code>{account}/{sid}</code></h3>
+            <div className="seg-group">
+              <button className={`seg-btn ${tab === 'logs' ? 'active' : ''}`} onClick={() => setTab('logs')}>日志</button>
+              <button className={`seg-btn ${tab === 'shell' ? 'active' : ''}`} onClick={() => setTab('shell')}>WebShell</button>
+              <button className={`seg-btn ${tab === 'files' ? 'active' : ''}`} onClick={() => setTab('files')}>文件管理</button>
             </div>
           </div>
-          <button className="btn btn-sm" onClick={onClose}>关闭</button>
+          <button className="btn btn-sm btn-ghost" onClick={onClose}>关闭</button>
         </div>
 
         {tab === 'logs' && (
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-              <div className="pill-bar" style={{ marginBottom: 0 }}>
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="flex-between">
+              <div className="seg-group">
                 {[
-                  { k: 'all', label: '全部记录' },
-                  { k: 'comfyui', label: 'ComfyUI 日志' },
-                  { k: 'agent', label: 'Agent 日志' },
-                  { k: 'server', label: '服务端日志' },
+                  { k: 'all', label: '全部' },
+                  { k: 'comfyui', label: 'ComfyUI' },
+                  { k: 'agent', label: 'Agent' },
+                  { k: 'server', label: '服务端' },
                 ].map((s) => (
                   <button
                     key={s.k}
-                    className={`pill ${logSource === s.k ? 'active' : ''}`}
+                    className={`seg-btn ${logSource === s.k ? 'active' : ''}`}
                     onClick={() => setLogSource(s.k)}
                   >
                     {s.label}
                   </button>
                 ))}
               </div>
-              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div className="toolbar">
                 {liveRefresh && (
                   <span className={`badge ${logWsStatus === 'connected' ? 'badge-green' : logWsStatus === 'connecting' ? 'badge-amber' : ''}`}>
                     {logWsStatus === 'connected' ? 'WS 实时推送' : logWsStatus === 'connecting' ? 'WS 连接中...' : 'WS 已断开'}
@@ -457,8 +457,8 @@ export default function SessionToolsModal({ session, onClose }) {
 
         {tab === 'shell' && (
           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--muted)' }}>
+            <div className="flex-between">
+              <div className="toolbar" style={{ fontSize: 12, color: 'var(--muted)' }}>
                 <span className={`badge ${ptyStatus === 'connected' ? 'badge-green' : ptyStatus === 'connecting' ? 'badge-amber' : ''}`}>
                   {ptyStatus === 'connected' ? '交互式 PTY 已连接' : ptyStatus === 'connecting' ? '连接中...' : '已断开'}
                 </span>
@@ -492,13 +492,13 @@ export default function SessionToolsModal({ session, onClose }) {
                 </button>
               ))}
             </div>
-            <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div className="toolbar">
               <button className="btn btn-sm" disabled={fsLoading || fsPath === '/'} onClick={() => loadDir(fsParent)}>↑ 上级</button>
               <input
                 value={fsPath}
                 onChange={(e) => setFsPath(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') loadDir(fsPath) }}
-                style={{ flex: 1, minWidth: 180, fontFamily: 'monospace', fontSize: 12.5, padding: '6px 10px' }}
+                style={{ flex: 1, minWidth: 180, height: 29, fontFamily: 'monospace', fontSize: 12.5, padding: '0 10px', borderRadius: 8 }}
               />
               <button className="btn btn-sm" disabled={fsLoading} onClick={() => loadDir(fsPath)}>
                 {fsLoading ? '加载中...' : '刷新'}
