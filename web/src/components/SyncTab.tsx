@@ -253,7 +253,7 @@ export default function SyncTab({
         </div>
 
         <select
-          style={{ minWidth: 230, maxWidth: 340, padding: '6px 10px' }}
+          style={{ minWidth: 0, width: '100%', maxWidth: 340, flex: '1 1 200px', padding: '6px 10px' }}
           value={syncSessionKey}
           onChange={(e) => {
             setSyncSessionKey(e.target.value)
@@ -294,7 +294,7 @@ export default function SyncTab({
                 </button>
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 className="btn btn-sm btn-primary"
                 disabled={!syncSessionKey || checkedList.length === 0 || isPending('sync:enqueue_batch')}
@@ -379,7 +379,7 @@ export default function SyncTab({
             <h2 style={{ margin: 0 }}>会话模型文件夹</h2>
             <div style={{ display: 'flex', gap: 8, flex: '0 0 auto', alignItems: 'center', flexWrap: 'wrap' }}>
               <select
-                style={{ minWidth: 210, padding: '5px 8px' }}
+                style={{ minWidth: 0, flex: '1 1 180px', maxWidth: '100%', padding: '5px 8px' }}
                 value={syncSessionKey}
                 onChange={(e) => {
                   setSyncSessionKey(e.target.value)
@@ -556,7 +556,7 @@ export default function SyncTab({
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
             <h2 style={{ margin: 0 }}>主盘工作流仓 (AI_Studio/workflows)</h2>
-            <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 className="btn btn-sm btn-primary"
                 disabled={!syncSessionKey || !!wfBusy || driveWorkflows.length === 0}
@@ -611,7 +611,7 @@ export default function SyncTab({
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
             <h2 style={{ margin: 0 }}>会话工作流 (user/default/workflows)</h2>
-            <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 className="btn btn-sm btn-primary"
                 disabled={!syncSessionKey || !!wfBusy || sessionWorkflows.length === 0}
@@ -740,7 +740,7 @@ export default function SyncTab({
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
             <h2 style={{ margin: 0 }}>会话插件 (custom_nodes/)</h2>
-            <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 className="btn btn-sm btn-primary"
                 disabled={!syncSessionKey || !!plBusy || sessionPlugins.length === 0}

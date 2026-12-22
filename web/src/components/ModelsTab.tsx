@@ -368,7 +368,7 @@ export default function ModelsTab({
                           {job.summary}
                         </span>
                       </div>
-                      <div className="toolbar" style={{ flex: '0 0 auto' }}>
+                      <div className="toolbar">
                         <button
                           className="btn btn-sm btn-ghost"
                           type="button"

@@ -33,7 +33,7 @@ export default function AccountsTab({
     <div>
       <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16, gap: 8, flexWrap: 'wrap' }}>
         <h2 style={{ margin: 0 }}>账号列表</h2>
-        <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className="btn btn-sm" disabled={isPending('accounts:refresh_all')} onClick={refreshAllAccounts}>
             {isPending('accounts:refresh_all') ? '刷新中...' : '刷新全部账号'}
           </button>
@@ -66,7 +66,7 @@ export default function AccountsTab({
                   {a.email && <span className="badge">{a.email}</span>}
                   {a.name === auth.activeAccount && <span className="badge badge-green">当前主力</span>}
                 </div>
-                <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <button className="btn btn-sm" disabled={isPending(`acc:refresh:${a.name}`)} onClick={() => refreshSingleAccount(a.name)}>
                     {isPending(`acc:refresh:${a.name}`) ? '刷新中...' : '刷新此号'}
                   </button>
@@ -101,7 +101,7 @@ export default function AccountsTab({
               >
                 <span style={{ fontSize: 13, color: 'var(--muted)', flex: '0 0 auto' }}>新增会话：</span>
                 <select
-                  style={{ width: 130, flex: '0 0 auto', padding: '5px 8px' }}
+                  style={{ flex: '1 1 120px', minWidth: 0, maxWidth: 180, padding: '5px 8px' }}
                   value={spec.gpu}
                   onChange={(e) => setNewSess((p) => ({ ...p, [a.name]: { ...spec, gpu: e.target.value } }))}
                 >

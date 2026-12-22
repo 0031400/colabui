@@ -388,6 +388,10 @@ input[type="checkbox"], input[type="radio"] {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.015em;
@@ -484,7 +488,7 @@ input[type="checkbox"], input[type="radio"] {
   margin-bottom: 6px;
 }
 .row { display: flex; gap: 10px; align-items: center; }
-.row > * { flex: 1; }
+.row > * { flex: 1; min-width: 0; }
 
 .log-box {
   background: var(--log-bg);
@@ -860,23 +864,76 @@ html, body {
 }
 
 @media (max-width: 640px) {
+  .main-header {
+    height: 50px;
+    padding: 0 10px;
+    padding-top: env(safe-area-inset-top);
+  }
+  .main-title {
+    font-size: 14.5px;
+    gap: 6px;
+  }
+  .container {
+    padding: 10px 10px calc(32px + env(safe-area-inset-bottom));
+  }
+  .grid-2 {
+    gap: 12px;
+  }
+  .cards {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .gallery {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
   .card {
-    padding: 14px;
-    border-radius: 13px;
+    padding: 12px;
+    border-radius: 12px;
+  }
+  .card h2, .card h3 {
+    font-size: 14.5px;
+    margin-bottom: 10px;
+  }
+  .field {
+    margin-bottom: 10px;
+  }
+  .row {
+    flex-wrap: wrap;
+    gap: 8px;
   }
   .row.field {
     flex-direction: column;
     align-items: stretch;
-    gap: 12px;
+    gap: 10px;
   }
   .row.field > * {
     flex: none;
     width: 100%;
   }
+  .flex-between {
+    gap: 8px;
+  }
+  .flex-between > *,
+  .toolbar > * {
+    max-width: 100%;
+  }
+  .toolbar {
+    gap: 6px;
+  }
+  .badge {
+    height: auto;
+    min-height: 20px;
+    padding: 2px 6px;
+    font-size: 11px;
+    white-space: normal;
+    word-break: break-all;
+  }
   input,
   select,
   textarea {
     font-size: 16px;
+    max-width: 100%;
   }
   .btn,
   .pill,
@@ -885,7 +942,8 @@ html, body {
   }
   .btn-sm {
     min-height: 32px;
-    padding: 0 10px;
+    padding: 0 9px;
+    font-size: 12px;
   }
   .select-inline {
     width: 100%;
@@ -896,13 +954,14 @@ html, body {
   .session-card {
     padding: 12px;
     gap: 8px;
+    overflow: hidden;
   }
   .session-head {
     flex-direction: column;
     align-items: stretch;
   }
   .session-meta {
-    gap: 6px 12px;
+    gap: 5px 10px;
     font-size: 11.5px;
   }
   .session-toolbar {
@@ -910,8 +969,9 @@ html, body {
     align-items: stretch;
   }
   .file-row {
-    padding: 10px 12px;
+    padding: 10px;
     gap: 8px;
+    overflow: hidden;
   }
   .file-info {
     flex: 1 1 100%;
@@ -921,17 +981,17 @@ html, body {
     justify-content: flex-start;
   }
   .modal-backdrop {
-    padding: 10px;
+    padding: 8px;
     align-items: flex-end;
   }
   .modal {
-    padding: 16px 14px calc(16px + env(safe-area-inset-bottom));
+    padding: 14px 12px calc(14px + env(safe-area-inset-bottom));
     border-radius: 16px;
     max-width: 100%;
-    max-height: 90vh;
+    max-height: 92vh;
   }
   .modal-head {
-    padding-bottom: 10px;
+    padding-bottom: 8px;
     gap: 8px;
   }
   .log-box {

@@ -686,7 +686,7 @@ export default function WhisperTab({
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <select
-                  style={{ minWidth: 190, padding: '5px 8px' }}
+                  style={{ minWidth: 0, flex: '1 1 160px', maxWidth: '100%', padding: '5px 8px' }}
                   value={selectedKey}
                   onChange={(e) => setSelectedKey(e.target.value)}
                 >
