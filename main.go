@@ -699,6 +699,7 @@ func main() {
 			if msg == "" {
 				msg = err.Error()
 			}
+			log.Printf("[session] create failed %s/%s (%s): %s", name, sid, req.GPU, msg)
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
 			return
 		}

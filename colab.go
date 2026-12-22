@@ -73,7 +73,70 @@ var (
 	validAccNameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,32}$`)
 	sessionLineRe  = regexp.MustCompile(`^\[([^\]]+)\]\s+(\S+)\s+\|\s+Hardware:\s+([^|]+)\|\s+Shape:\s+([^|]+)\|\s+Variant:\s+(\S+)`)
 	oauthURLRe     = regexp.MustCompile(`https://accounts\.google\.com/o/oauth2/[^\s]+`)
+	respStatusRe   = regexp.MustCompile(`Response:\s+(\d{3}\s+[^\r\n]+)`)
+	outcomeRe      = regexp.MustCompile(`"outcome"\s*:\s*(\d+)`)
+	redactTokenRe  = regexp.MustCompile(`(?i)(Bearer\s+[^\s'"]+|"token"\s*:\s*"[^"]*"|'X-Goog-Colab-Token':\s*'[^']*')`)
 )
+
+func formatColabStartError(gpu, out string, err error) string {
+	hw := strings.TrimSpace(gpu)
+	if hw == "" {
+		hw = "CPU"
+	}
+	lower := strings.ToLower(out)
+	status := ""
+	if ms := respStatusRe.FindAllStringSubmatch(out, -1); len(ms) > 0 {
+		status = strings.TrimSpace(ms[len(ms)-1][1])
+	}
+	outcome := ""
+	if ms := outcomeRe.FindAllStringSubmatch(out, -1); len(ms) > 0 {
+		outcome = ms[len(ms)-1][1]
+	}
+
+	switch {
+	case strings.Contains(status, "503") || strings.Contains(lower, "503 service unavailable"):
+		detail := "HTTP 503 Service Unavailable"
+		if outcome != "" {
+			detail += ", outcome=" + outcome
+		}
+		return fmt.Sprintf("Colab 服务端暂时无法分配 %s（%s）：免费算力池可能暂无可用机器、临时限流或处于回收冷却中，请稍后重试或先改用 CPU / 其他账号。", hw, detail)
+	case strings.Contains(status, "502") || strings.Contains(status, "504"):
+		return fmt.Sprintf("Colab 服务端网关异常（HTTP %s），请稍后重试。", status)
+	case strings.Contains(status, "412") || strings.Contains(lower, "precondition failed") || strings.Contains(lower, "too many active sessions"):
+		return fmt.Sprintf("Colab 拒绝分配 %s（HTTP 412）：当前活跃会话过多，或已达临时使用/容量上限，请先删除旧会话或稍后重试。", hw)
+	case strings.Contains(status, "429"):
+		return fmt.Sprintf("Colab 分配 %s 请求过于频繁（HTTP 429），请稍后重试。", hw)
+	case strings.Contains(status, "401") || strings.Contains(status, "403"):
+		return fmt.Sprintf("Colab 认证或权限失败（HTTP %s），请重新完成 OAuth 登录。", status)
+	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(lower, "timed out") || strings.Contains(lower, "readtimeout"):
+		return fmt.Sprintf("申请 %s 超时，请稍后刷新会话列表确认是否已创建成功。", hw)
+	}
+
+	// Keep concise non-debug lines, redacting any sensitive tokens
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.Contains(t, " - DEBUG - ") || strings.Contains(t, "keyring.backend") {
+			continue
+		}
+		t = redactTokenRe.ReplaceAllString(t, "[REDACTED]")
+		lines = append(lines, t)
+	}
+	if len(lines) > 0 {
+		msg := strings.Join(lines, "\n")
+		if len(msg) > 500 {
+			msg = msg[:500] + "..."
+		}
+		return msg
+	}
+	if status != "" {
+		return fmt.Sprintf("创建 %s 会话失败（HTTP %s）", hw, status)
+	}
+	if err != nil {
+		return fmt.Sprintf("创建 %s 会话失败: %v", hw, err)
+	}
+	return fmt.Sprintf("创建 %s 会话失败", hw)
+}
 
 func NewColabManager(baseDir string) *ColabManager {
 	return &ColabManager{
@@ -277,6 +340,9 @@ func (c *ColabManager) NextSessionID(acc string) string {
 }
 
 func (c *ColabManager) StartSession(ctx context.Context, acc, sessionName, gpu string) (string, string, error) {
+	if err := c.ValidateAccountName(acc); err != nil {
+		return "", "", err
+	}
 	sessionName = strings.TrimSpace(sessionName)
 	if sessionName == "" {
 		sessionName = c.NextSessionID(acc)
@@ -284,14 +350,68 @@ func (c *ColabManager) StartSession(ctx context.Context, acc, sessionName, gpu s
 	if !validSIDRe.MatchString(sessionName) {
 		return "", "", errors.New("会话 ID 仅允许 1-16 位字母、数字、下划线或短横线")
 	}
-	args := []string{"new", "-s", sessionName}
+	args := []string{acc, "--logtostderr", "new", "-s", sessionName}
 	gpu = strings.ToUpper(strings.TrimSpace(gpu))
-	if gpu != "" && gpu != "CPU" {
+	if gpu == "" {
+		gpu = "CPU"
+	}
+	if gpu != "CPU" {
 		args = append(args, "--gpu", gpu)
 	}
-	out, err := c.RunColab(ctx, acc, args...)
+
+	sCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(sCtx, filepath.Join(c.baseDir, "colab_acc.sh"), args...)
+	cmd.Dir = c.baseDir
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+
+	if err := cmd.Start(); err != nil {
+		_ = pw.Close()
+		_ = pr.Close()
+		return sessionName, "", err
+	}
+
+	var buf bytes.Buffer
+	var abortedRetry bool
+	doneRead := make(chan struct{})
+	go func() {
+		defer close(doneRead)
+		sc := bufio.NewScanner(pr)
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			buf.WriteString(line)
+			buf.WriteByte('\n')
+			if strings.Contains(line, "Assignment request failed; retrying in") {
+				abortedRetry = true
+				cancel()
+				break
+			}
+		}
+		_, _ = io.Copy(io.Discard, pr)
+	}()
+
+	waitErr := cmd.Wait()
+	_ = pw.Close()
+	<-doneRead
+	_ = pr.Close()
+
+	out := buf.String()
+	if abortedRetry || waitErr != nil {
+		msg := formatColabStartError(gpu, out, sCtx.Err())
+		if msg == "" && waitErr != nil {
+			msg = waitErr.Error()
+		}
+		if waitErr == nil {
+			waitErr = errors.New(msg)
+		}
+		return sessionName, msg, waitErr
+	}
 	c.RefreshAccount(ctx, acc)
-	return sessionName, out, err
+	return sessionName, out, nil
 }
 
 func (c *ColabManager) StopSession(ctx context.Context, acc, target string) (string, error) {
