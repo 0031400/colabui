@@ -3,6 +3,7 @@ accounts/
 config.json
 rclone.conf
 jobs.json
+tunnels.json
 state.json
 *.token.json
 *client_secret*.json

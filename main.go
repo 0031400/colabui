@@ -23,7 +23,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -49,7 +49,8 @@ func main() {
 
 	colab := NewColabManager(baseDir)
 	drive := NewDriveManager(baseDir)
-	jobs := NewJobManager(baseDir, colab)
+	tunnels := NewTunnelManager(baseDir)
+	jobs := NewJobManager(baseDir, colab, tunnels, auth)
 
 	// Recover Colab runtime state across all accounts immediately on startup
 	go func() {
@@ -73,6 +74,77 @@ func main() {
 	mux.HandleFunc("POST /api/auth/logout", auth.HandleLogout)
 	mux.HandleFunc("GET /api/auth/me", auth.HandleMe)
 	mux.HandleFunc("POST /api/auth/password", auth.RequireAuth(auth.HandleChangePassword))
+
+	// Config routes (public_url for reverse tunnel)
+	mux.HandleFunc("GET /api/config", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		cfg := auth.Config()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"public_url":     cfg.PublicURL,
+			"active_account": cfg.ActiveAccount,
+			"listen":         cfg.Listen,
+		})
+	}))
+
+	mux.HandleFunc("POST /api/config", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			PublicURL string `json:"public_url"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if err := auth.SetPublicURL(req.PublicURL); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"public_url": auth.Config().PublicURL,
+		})
+	}))
+
+	// Reverse-dial tunnel agent endpoints (authenticated by per-tunnel secret token)
+	mux.HandleFunc("GET /api/tunnel/control", tunnels.HandleControl)
+	mux.HandleFunc("POST /api/tunnel/data", tunnels.HandleData)
+
+	// Tunnel management routes (authenticated by admin session cookie)
+	mux.HandleFunc("GET /api/tunnels", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"public_url": auth.Config().PublicURL,
+			"tunnels":    tunnels.ListPublic(),
+		})
+	}))
+
+	mux.HandleFunc("POST /api/tunnels/start", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req StartProxyRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if req.Account == "" {
+			req.Account = auth.Config().ActiveAccount
+		}
+		if req.PublicURL == "" && r.Host != "" {
+			scheme := "http"
+			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+				scheme = "https"
+			}
+			req.PublicURL = scheme + "://" + r.Host
+		}
+		j, rec, err := jobs.StartComfyProxy(req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": j, "tunnel": rec})
+	}))
+
+	mux.HandleFunc("POST /api/tunnels/{acc}/{sid}/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		acc := r.PathValue("acc")
+		sid := r.PathValue("sid")
+		tunnels.RemoveTunnel(acc, sid)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
 
 	// Accounts routes
 	mux.HandleFunc("GET /api/accounts", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +202,7 @@ func main() {
 
 	mux.HandleFunc("POST /api/accounts/{name}/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
+		tunnels.RemoveAccountTunnels(name)
 		out, err := colab.StopAllSessions(r.Context(), name)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -308,18 +381,64 @@ func main() {
 		writeJSON(w, http.StatusOK, j)
 	}))
 
-	// Static React SPA from web/dist
+	// Authenticated ComfyUI reverse proxy: /comfyui/{acc}/{sid}/
+	requireComfyAuth := func(w http.ResponseWriter, r *http.Request) bool {
+		if _, ok := auth.CurrentUser(r); ok {
+			return true
+		}
+		if strings.Contains(r.Header.Get("Accept"), "text/html") {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body style="background:#0b0d12;color:#e6ebf5;font-family:sans-serif;padding:40px">
+<h2>需要登录后访问 ComfyUI</h2>
+<p>当前未登录 ColabUI 控制台，请先登录管理员账号后再打开转发页面。</p>
+<p><a href="/" style="color:#818cf8">前往登录页</a></p>
+</body></html>`)
+			return false
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "请先登录"})
+		return false
+	}
+
+	mux.HandleFunc("GET /comfyui/{acc}/{sid}", func(w http.ResponseWriter, r *http.Request) {
+		if !requireComfyAuth(w, r) {
+			return
+		}
+		acc := r.PathValue("acc")
+		sid := r.PathValue("sid")
+		http.Redirect(w, r, fmt.Sprintf("/comfyui/%s/%s/", acc, sid), http.StatusFound)
+	})
+
+	mux.HandleFunc("/comfyui/{acc}/{sid}/", func(w http.ResponseWriter, r *http.Request) {
+		if !requireComfyAuth(w, r) {
+			return
+		}
+		acc := r.PathValue("acc")
+		sid := r.PathValue("sid")
+		tunnels.ProxyTo(w, r, acc, sid, fmt.Sprintf("/comfyui/%s/%s", acc, sid))
+	})
+
+	// Static React SPA from web/dist + authenticated ComfyUI root-path fallback (/ws, /api/prompt, /assets/...)
 	distDir := filepath.Join(baseDir, "web", "dist")
 	fileServer := http.FileServer(http.Dir(distDir))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		clean := filepath.Clean(r.URL.Path)
+		if clean != "/" {
+			target := filepath.Join(distDir, clean)
+			if st, err := os.Stat(target); err == nil && !st.IsDir() {
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+			// Forward ComfyUI root-level API/WS/assets requests when user is authenticated
+			if _, ok := auth.CurrentUser(r); ok {
+				if acc, sid, matched := tunnels.ResolveComfyFallback(r); matched {
+					tunnels.ProxyTo(w, r, acc, sid, "")
+					return
+				}
+			}
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "API 路径不存在"})
-			return
-		}
-		clean := filepath.Clean(r.URL.Path)
-		target := filepath.Join(distDir, clean)
-		if st, err := os.Stat(target); err == nil && !st.IsDir() {
-			fileServer.ServeHTTP(w, r)
 			return
 		}
 		http.ServeFile(w, r, filepath.Join(distDir, "index.html"))

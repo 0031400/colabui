@@ -64,8 +64,23 @@ export default function App() {
   const [models, setModels] = useState({})
   const [outputs, setOutputs] = useState([])
   const [jobs, setJobs] = useState([])
+  const [tunnels, setTunnels] = useState([])
+  const [publicUrl, setPublicUrl] = useState('')
   const [selectedJobId, setSelectedJobId] = useState('')
   const [busyMsg, setBusyMsg] = useState('')
+
+  // Proxy start form
+  const [proxyForm, setProxyForm] = useState({
+    account: 'acc1',
+    sid: '0',
+    hardware: 'T4',
+    checkpoint: '',
+  })
+
+  // Config modal
+  const [cfgModal, setCfgModal] = useState(false)
+  const [cfgPublicUrl, setCfgPublicUrl] = useState('')
+  const [cfgMsg, setCfgMsg] = useState('')
 
   // Model manager state
   const [modelCatFilter, setModelCatFilter] = useState('all')
@@ -130,18 +145,24 @@ export default function App() {
 
   const loadAll = useCallback(async (forceAcc = false) => {
     try {
-      const [accRes, qRes, mRes, oRes, jRes] = await Promise.all([
+      const [accRes, qRes, mRes, oRes, jRes, tRes] = await Promise.all([
         api(`/api/accounts${forceAcc ? '?refresh=1' : ''}`),
         api('/api/drive/quota').catch(() => null),
         api('/api/drive/models').catch(() => ({})),
         api('/api/drive/outputs').catch(() => []),
         api('/api/jobs').catch(() => []),
+        api('/api/tunnels').catch(() => null),
       ])
       setAccounts(accRes.accounts || [])
       if (accRes.active_account) {
         setAuth((a) => ({ ...a, activeAccount: accRes.active_account }))
         setGen((g) => ({ ...g, account: accRes.active_account }))
         setDl((d) => ({ ...d, account: accRes.active_account }))
+        setProxyForm((p) => ({ ...p, account: accRes.active_account }))
+      }
+      if (tRes) {
+        setTunnels(tRes.tunnels || [])
+        setPublicUrl(tRes.public_url || '')
       }
       if (qRes) setQuota(qRes)
       if (mRes) {
@@ -185,8 +206,12 @@ export default function App() {
     if (!hasRunning) return
     const t = setInterval(async () => {
       try {
-        const list = await api('/api/jobs')
+        const [list, tRes] = await Promise.all([
+          api('/api/jobs'),
+          api('/api/tunnels').catch(() => null),
+        ])
         setJobs(list)
+        if (tRes) setTunnels(tRes.tunnels || [])
         if (!list.some((j) => j.status === 'running')) {
           api('/api/drive/outputs').then(setOutputs).catch(() => {})
           refreshModelsAndQuota()
@@ -377,6 +402,51 @@ export default function App() {
     }
   }
 
+  async function onSaveConfig(e) {
+    e.preventDefault()
+    setCfgMsg('')
+    try {
+      const res = await api('/api/config', {
+        method: 'POST',
+        body: JSON.stringify({ public_url: cfgPublicUrl.trim() }),
+      })
+      setPublicUrl(res.public_url || '')
+      setCfgMsg('保存成功')
+      setTimeout(() => setCfgModal(false), 600)
+    } catch (err) {
+      setCfgMsg(err.message)
+    }
+  }
+
+  async function onStartProxy(custom) {
+    const payload = custom || proxyForm
+    setBusyMsg(`正在启动 ${payload.account}/${payload.sid || '0'} ComfyUI 转发...`)
+    try {
+      const res = await api('/api/tunnels/start', { method: 'POST', body: JSON.stringify(payload) })
+      if (res.job) {
+        setJobs((prev) => [res.job, ...prev])
+        setSelectedJobId(res.job.id)
+      }
+      const tRes = await api('/api/tunnels').catch(() => null)
+      if (tRes) setTunnels(tRes.tunnels || [])
+    } catch (err) {
+      alert(err.message)
+    } finally {
+      setBusyMsg('')
+    }
+  }
+
+  async function onStopTunnel(acc, sid) {
+    if (!confirm(`确定断开 /comfyui/${acc}/${sid}/ 的转发通道吗？（不会直接销毁 Colab 容器）`)) return
+    try {
+      await api(`/api/tunnels/${acc}/${sid}/stop`, { method: 'POST' })
+      const tRes = await api('/api/tunnels').catch(() => null)
+      if (tRes) setTunnels(tRes.tunnels || [])
+    } catch (err) {
+      alert(err.message)
+    }
+  }
+
   if (auth.loading) return <div className="login-wrap">加载中...</div>
 
   if (!auth.authenticated) {
@@ -452,6 +522,16 @@ export default function App() {
             ))}
           </select>
           <button className="btn btn-sm" onClick={() => loadAll(true)}>刷新状态</button>
+          <button
+            className="btn btn-sm"
+            onClick={() => {
+              setCfgPublicUrl(publicUrl || window.location.origin)
+              setCfgMsg('')
+              setCfgModal(true)
+            }}
+          >
+            转发设置
+          </button>
           <button className="btn btn-sm" onClick={() => { setPwMsg(''); setPwModal(true) }}>改密码</button>
           <button className="btn btn-sm btn-danger" onClick={onLogout}>退出</button>
         </div>
@@ -737,6 +817,109 @@ export default function App() {
 
         {tab === 'accounts' && (
           <div>
+            <div className="card" style={{ marginBottom: 18 }}>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
+                <div>
+                  <h2 style={{ margin: 0 }}>ComfyUI Web 转发（带登录鉴权）</h2>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>
+                    转发公网地址：<code>{publicUrl || `${window.location.origin} (未配置，默认当前访问地址)`}</code>
+                    {' · '}路径格式：<code>/comfyui/&#123;账号&#125;/&#123;会话ID&#125;/</code>
+                  </div>
+                </div>
+                <button
+                  className="btn btn-sm"
+                  style={{ flex: '0 0 auto' }}
+                  onClick={() => {
+                    setCfgPublicUrl(publicUrl || window.location.origin)
+                    setCfgMsg('')
+                    setCfgModal(true)
+                  }}
+                >
+                  配置公网地址
+                </button>
+              </div>
+
+              <form
+                className="row"
+                style={{ gap: 10, alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: 14 }}
+                onSubmit={(e) => { e.preventDefault(); onStartProxy() }}
+              >
+                <div style={{ minWidth: 110 }}>
+                  <label>账号</label>
+                  <select value={proxyForm.account} onChange={(e) => setProxyForm({ ...proxyForm, account: e.target.value })}>
+                    {accounts.map((a) => <option key={a.name} value={a.name}>{a.name}</option>)}
+                  </select>
+                </div>
+                <div style={{ maxWidth: 100 }}>
+                  <label>会话 ID</label>
+                  <input value={proxyForm.sid} onChange={(e) => setProxyForm({ ...proxyForm, sid: e.target.value })} placeholder="0" required />
+                </div>
+                <div style={{ minWidth: 110 }}>
+                  <label>硬件</label>
+                  <select value={proxyForm.hardware} onChange={(e) => setProxyForm({ ...proxyForm, hardware: e.target.value })}>
+                    <option value="T4">T4 GPU</option>
+                    <option value="L4">L4 GPU</option>
+                    <option value="A100">A100 GPU</option>
+                    <option value="CPU">CPU</option>
+                  </select>
+                </div>
+                <div style={{ minWidth: 180 }}>
+                  <label>预载底模（可选）</label>
+                  <select value={proxyForm.checkpoint} onChange={(e) => setProxyForm({ ...proxyForm, checkpoint: e.target.value })}>
+                    <option value="">不预载（直接启动）</option>
+                    {ckptList.map((m) => (
+                      <option key={m.id} value={m.name}>{m.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <button className="btn btn-primary" style={{ flex: '0 0 auto' }} type="submit">
+                  启动 ComfyUI 转发
+                </button>
+              </form>
+
+              {tunnels.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {tunnels.map((t) => (
+                    <div className="file-row" key={t.key}>
+                      <div className="file-info">
+                        <div className="file-name">
+                          <code>/comfyui/{t.account}/{t.sid}/</code>
+                          {' '}
+                          <span className={`badge ${t.connected ? 'badge-green' : 'badge-amber'}`}>
+                            {t.connected ? '已连接' : '等待回连'}
+                          </span>
+                        </div>
+                        <div className="file-sub">
+                          <span>账号: {t.account}</span>
+                          <span>会话: {t.session_name}</span>
+                          <span>规格: {t.hardware}</span>
+                          {t.last_seen && <span>心跳: {fmtTime(t.last_seen)}</span>}
+                        </div>
+                      </div>
+                      <div className="file-actions">
+                        <a
+                          className={`btn btn-sm ${t.connected ? 'btn-primary' : ''}`}
+                          href={`/comfyui/${t.account}/${t.sid}/`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ textDecoration: 'none' }}
+                        >
+                          打开 ComfyUI
+                        </a>
+                        <button className="btn btn-sm btn-danger" onClick={() => onStopTunnel(t.account, t.sid)}>
+                          断开
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ fontSize: 13, color: 'var(--muted)' }}>
+                  暂无活跃转发通道。点击上方「启动 ComfyUI 转发」后，将自动在 Colab 启动 ComfyUI 并建立反向加密隧道，在「文生图 / 任务」可查看启动日志。
+                </div>
+              )}
+            </div>
+
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16 }}>
               <h2 style={{ margin: 0 }}>Google Colab 多账号池</h2>
               <button
@@ -748,33 +931,53 @@ export default function App() {
               </button>
             </div>
             <div className="cards">
-              {accounts.map((a) => (
-                <div className="card" key={a.name} style={{ borderColor: a.name === auth.activeAccount ? 'var(--accent)' : undefined }}>
-                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-                    <strong style={{ fontSize: 16 }}>{a.name}</strong>
-                    {a.name === auth.activeAccount ? (
-                      <span className="badge badge-green">当前主力</span>
-                    ) : (
-                      <button className="btn btn-sm" style={{ flex: '0 0 auto' }} onClick={() => onSwitchAccount(a.name)}>切换为此号</button>
-                    )}
-                  </div>
-                  <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 10 }}>
-                    <div>余额：{a.balance || '未知'} · 消耗：{a.usage_rate || '-'}</div>
-                    <div>活跃会话：{a.sessions?.length || 0} 个</div>
-                  </div>
-                  {a.sessions?.map((s) => (
-                    <div key={s.endpoint} className="badge badge-amber" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
-                      <span>[{s.name}] {s.hardware} ({s.shape})</span>
+              {accounts.map((a) => {
+                const t0 = tunnels.find((t) => t.account === a.name && t.sid === '0')
+                return (
+                  <div className="card" key={a.name} style={{ borderColor: a.name === auth.activeAccount ? 'var(--accent)' : undefined }}>
+                    <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+                      <strong style={{ fontSize: 16 }}>{a.name}</strong>
+                      {a.name === auth.activeAccount ? (
+                        <span className="badge badge-green">当前主力</span>
+                      ) : (
+                        <button className="btn btn-sm" style={{ flex: '0 0 auto' }} onClick={() => onSwitchAccount(a.name)}>切换为此号</button>
+                      )}
                     </div>
-                  ))}
-                  {a.error && <div className="err-text" style={{ marginBottom: 8 }}>{a.error}</div>}
-                  <div className="row" style={{ marginTop: 10 }}>
-                    <button className="btn btn-sm btn-primary" onClick={() => onStartRuntime(a.name, 'T4')}>开 T4</button>
-                    <button className="btn btn-sm" onClick={() => onStartRuntime(a.name, 'CPU')}>开 CPU</button>
-                    <button className="btn btn-sm btn-danger" onClick={() => onStopAll(a.name)}>全部停机</button>
+                    <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 10 }}>
+                      <div>余额：{a.balance || '未知'} · 消耗：{a.usage_rate || '-'}</div>
+                      <div>活跃会话：{a.sessions?.length || 0} 个</div>
+                    </div>
+                    {a.sessions?.map((s) => (
+                      <div key={s.endpoint} className="badge badge-amber" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
+                        <span>[{s.name}] {s.hardware} ({s.shape})</span>
+                      </div>
+                    ))}
+                    {a.error && <div className="err-text" style={{ marginBottom: 8 }}>{a.error}</div>}
+                    <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+                      {t0 && t0.connected ? (
+                        <a
+                          className="btn btn-sm btn-primary"
+                          href={`/comfyui/${a.name}/0/`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ textDecoration: 'none', textAlign: 'center' }}
+                        >
+                          打开 ComfyUI (0)
+                        </a>
+                      ) : (
+                        <button
+                          className="btn btn-sm btn-primary"
+                          onClick={() => onStartProxy({ account: a.name, sid: '0', hardware: 'T4', checkpoint: ckptList[0]?.name || '' })}
+                        >
+                          启 ComfyUI 转发
+                        </button>
+                      )}
+                      <button className="btn btn-sm" onClick={() => onStartRuntime(a.name, 'CPU')}>开 CPU</button>
+                      <button className="btn btn-sm btn-danger" onClick={() => onStopAll(a.name)}>全部停机</button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </div>
         )}
@@ -839,6 +1042,30 @@ export default function App() {
             <div className="row" style={{ marginTop: 14 }}>
               <button type="button" className="btn" onClick={() => setMoveTarget(null)}>取消</button>
               <button type="submit" className="btn btn-primary">确认移动</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {cfgModal && (
+        <div className="modal-backdrop" onClick={() => setCfgModal(false)}>
+          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={onSaveConfig}>
+            <h3>转发公网地址设置</h3>
+            <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 12 }}>
+              Colab 容器内的反向隧道代理将主动回连到此地址（支持 IP:端口 或反代后的 HTTPS 域名）。
+            </div>
+            <div className="field">
+              <label>公网地址 (public_url)</label>
+              <input
+                value={cfgPublicUrl}
+                onChange={(e) => setCfgPublicUrl(e.target.value)}
+                placeholder="例如 http://1.2.3.4:7865 或 https://colab.example.com"
+              />
+            </div>
+            {cfgMsg && <div className={cfgMsg.includes('成功') ? 'ok-text' : 'err-text'}>{cfgMsg}</div>}
+            <div className="row" style={{ marginTop: 14 }}>
+              <button type="button" className="btn" onClick={() => setCfgModal(false)}>取消</button>
+              <button type="submit" className="btn btn-primary">保存配置</button>
             </div>
           </form>
         </div>

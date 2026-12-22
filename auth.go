@@ -29,6 +29,7 @@ const (
 
 type AppConfig struct {
 	Listen        string `json:"listen"`
+	PublicURL     string `json:"public_url"`
 	Username      string `json:"username"`
 	PasswordSalt  string `json:"password_salt"`
 	PasswordHash  string `json:"password_hash"`
@@ -123,6 +124,17 @@ func (a *AuthManager) SetActiveAccount(acc string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.cfg.ActiveAccount = acc
+	return a.saveLocked()
+}
+
+func (a *AuthManager) SetPublicURL(raw string) error {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if u != "" && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return errors.New("公网转发地址必须以 http:// 或 https:// 开头")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cfg.PublicURL = u
 	return a.saveLocked()
 }
 
