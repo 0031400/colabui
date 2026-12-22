@@ -15,6 +15,7 @@ export default function AccountsTab({
   onSwitchAccount,
   onStopAll,
   onCreateSession,
+  onInstallSessionEnv,
   onStartComfyUI,
   onStopComfyUI,
   onStartSessionTunnel,
@@ -226,6 +227,16 @@ export default function AccountsTab({
                               >
                                 {isPending(`sess:outsync:${a.name}/${s.name}`) ? '切换中...' : (s.auto_sync_outputs !== false ? '存档：开' : '存档：关')}
                               </button>
+                              {s.agent_online && onInstallSessionEnv && (
+                                <button
+                                  className="btn btn-sm btn-primary"
+                                  disabled={isPending(`sess:env:${a.name}/${s.name}`)}
+                                  title="同时安装 ComfyUI 与 Whisper 环境（不下载 Whisper 模型），进度与错误写入该会话「日志」"
+                                  onClick={() => onInstallSessionEnv(a.name, s.name)}
+                                >
+                                  {isPending(`sess:env:${a.name}/${s.name}`) ? '下发中...' : '安装环境'}
+                                </button>
+                              )}
                               {s.agent_online && (
                                 <button
                                   className="btn btn-sm"

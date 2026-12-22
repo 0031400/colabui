@@ -194,7 +194,12 @@ func (jm *JobManager) appendLog(j *Job, line string) {
 	if strings.HasPrefix(line, "SUCCESS_OUTPUT:") {
 		j.OutputPath = strings.TrimSpace(strings.TrimPrefix(line, "SUCCESS_OUTPUT:"))
 	}
+	acc, hw := j.Account, j.Hardware
 	jm.mu.Unlock()
+	if strings.HasPrefix(hw, "session:") && acc != "" {
+		sid := strings.TrimPrefix(hw, "session:")
+		sessionLogs.Append(acc+"/"+sid, "server", "[ComfyUI] "+line)
+	}
 }
 
 func (jm *JobManager) registerCancel(id string, cancel context.CancelFunc) {
@@ -255,6 +260,14 @@ func (jm *JobManager) finish(j *Job, status, errMsg string) {
 	jm.saveLocked()
 	cp := *j
 	jm.mu.Unlock()
+	if strings.HasPrefix(cp.Hardware, "session:") && cp.Account != "" {
+		sid := strings.TrimPrefix(cp.Hardware, "session:")
+		if cp.Status == "failed" && cp.Error != "" {
+			sessionLogs.Append(cp.Account+"/"+sid, "server", "[ComfyUI][ERROR] "+cp.Error)
+		} else if cp.Status == "succeeded" || cp.Status == "done" {
+			sessionLogs.Append(cp.Account+"/"+sid, "server", "[ComfyUI] 任务完成: "+cp.Summary)
+		}
+	}
 	jm.persistJobAsync(&cp)
 }
 

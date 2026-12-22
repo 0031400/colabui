@@ -416,46 +416,16 @@ export default function WhisperTab({
               </button>
             </div>
 
-            {allSessions.length === 0 ? (
-              <div style={{ color: 'var(--muted)', fontSize: 13.5, padding: '20px 0', textAlign: 'center' }}>
-                当前暂无活跃 Colab 会话，请先在「账号与会话」中新建会话。
+            <div className="session-card" style={{ marginBottom: 14 }}>
+              <div className="session-head">
+                <div className="session-title">
+                  <span style={{ fontWeight: 600 }}>环境安装入口已统一至「账号与会话」</span>
+                </div>
               </div>
-            ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 12, marginBottom: 14 }}>
-                {allSessions.map((s) => (
-                  <div className="session-card" key={s.key}>
-                    <div className="session-head">
-                      <div className="session-title">
-                        <span style={{ fontWeight: 600 }}>{s.key}</span>
-                        <span className="badge">{s.hardware}</span>
-                        {s.agentOnline ? (
-                          <span className="badge badge-green">Agent 在线</span>
-                        ) : (
-                          <span className="badge badge-amber">Agent 离线</span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="session-meta" style={{ marginBottom: 10 }}>
-                      {s.telemetry && s.telemetry.disk_total_gb > 0 ? (
-                        <span>
-                          磁盘剩余 {s.telemetry.disk_free_gb.toFixed(1)} / {s.telemetry.disk_total_gb.toFixed(1)} GB
-                        </span>
-                      ) : (
-                        <span>{s.agentOnline ? '已连接，可下发环境安装任务' : '等待 Agent 上线'}</span>
-                      )}
-                    </div>
-                    <button
-                      className="btn btn-sm btn-primary"
-                      style={{ width: '100%' }}
-                      disabled={!s.agentOnline || (setupBusy && setupBusyKey === s.key)}
-                      onClick={() => handleSetupForSession(s.account, s.sid, true, '')}
-                    >
-                      {setupBusy && setupBusyKey === s.key ? '下发中...' : '安装环境（不安装模型）'}
-                    </button>
-                  </div>
-                ))}
+              <div className="session-meta">
+                <span>请在「账号与会话」中对应会话卡片上点击「安装环境」按钮（同时安装 ComfyUI 与 Whisper 环境，不下载模型）；所有进度与报错会写入该会话「日志 → 服务端」。</span>
               </div>
-            )}
+            </div>
 
             <div className="session-card">
               <div className="session-head">

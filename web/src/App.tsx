@@ -668,6 +668,31 @@ export default function App() {
     })
   }
 
+  async function onInstallSessionEnv(acc, sid) {
+    return runAction(`sess:env:${acc}/${sid}`, async () => {
+      setBusyMsg(`正在向会话 ${acc}/${sid} 下发 ComfyUI 与 Whisper 环境安装...`)
+      try {
+        const [comfyRes] = await Promise.allSettled([
+          api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/comfyui/start`, {
+            method: 'POST',
+            body: JSON.stringify({}),
+          }),
+          api(`/api/whisper/session/${encodeURIComponent(acc)}/${encodeURIComponent(sid)}/setup`, {
+            method: 'POST',
+            body: JSON.stringify({ install_deps: true, model: '' }),
+          }),
+        ])
+        if (comfyRes.status === 'fulfilled' && comfyRes.value?.job) {
+          setJobs((prev) => [comfyRes.value.job, ...prev])
+          setSelectedJobId(comfyRes.value.job.id)
+        }
+        await loadAll(false)
+      } finally {
+        setBusyMsg('')
+      }
+    })
+  }
+
   async function onStartComfyUI(acc, sid) {
     return runAction(`sess:comfy:${acc}/${sid}`, async () => {
       setBusyMsg(`正在会话 ${acc}/${sid} 开启 ComfyUI...`)
@@ -1242,6 +1267,7 @@ export default function App() {
             onSwitchAccount={onSwitchAccount}
             onStopAll={onStopAll}
             onCreateSession={onCreateSession}
+            onInstallSessionEnv={onInstallSessionEnv}
             onStartComfyUI={onStartComfyUI}
             onStopComfyUI={onStopComfyUI}
             onStartSessionTunnel={onStartSessionTunnel}

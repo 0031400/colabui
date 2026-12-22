@@ -288,14 +288,21 @@ func (wm *WhisperManager) appendLog(id, line string) {
 	}
 	wm.mu.Lock()
 	t, ok := wm.tasks[id]
+	var sessKey string
 	if ok {
 		t.Logs += line + "\n"
 		if len(t.Logs) > 32000 {
 			t.Logs = t.Logs[len(t.Logs)-24000:]
 		}
 		t.UpdatedAt = time.Now().Format(time.RFC3339)
+		if t.Account != "" && t.SID != "" {
+			sessKey = t.Account + "/" + t.SID
+		}
 	}
 	wm.mu.Unlock()
+	if sessKey != "" {
+		sessionLogs.Append(sessKey, "server", "[Whisper] "+line)
+	}
 }
 
 func (wm *WhisperManager) cleanupUpload(id string) {
@@ -851,8 +858,14 @@ func (wm *WhisperManager) RegisterRoutes(mux *http.ServeMux) {
 			InitialPrompt: strings.TrimSpace(req.InitialPrompt),
 		}
 		if err := wm.CreateTask(task); err != nil {
+			if task.Account != "" && task.SID != "" {
+				sessionLogs.Append(task.Account+"/"+task.SID, "server", "[Whisper][ERROR] "+err.Error())
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
+		}
+		if task.Account != "" && task.SID != "" {
+			sessionLogs.Append(task.Account+"/"+task.SID, "server", "[Whisper] 已下发任务: "+task.Title)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": task})
 	}))
