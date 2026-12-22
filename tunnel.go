@@ -399,6 +399,16 @@ func (tm *TunnelManager) ProxyTo(w http.ResponseWriter, r *http.Request, acc, si
 			req.URL.Scheme = target.Scheme
 			req.URL.Host = target.Host
 			req.Host = target.Host
+			if req.Header.Get("Origin") != "" {
+				req.Header.Set("Origin", "http://127.0.0.1:8188")
+			}
+			if ref := req.Header.Get("Referer"); ref != "" {
+				if u, err := url.Parse(ref); err == nil {
+					u.Scheme = "http"
+					u.Host = "127.0.0.1:8188"
+					req.Header.Set("Referer", u.String())
+				}
+			}
 			if stripPrefix != "" {
 				trimmed := strings.TrimPrefix(req.URL.Path, stripPrefix)
 				if trimmed == "" {
