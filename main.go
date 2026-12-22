@@ -1293,28 +1293,38 @@ func main() {
 		_, _ = w.Write([]byte(privacyPolicyHTML))
 	})
 
+	serveConsole := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+		http.ServeFile(w, r, filepath.Join(distDir, "index.html"))
+	}
+	mux.HandleFunc("GET /console", serveConsole)
+	mux.HandleFunc("GET /console/", serveConsole)
+
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		clean := filepath.Clean(r.URL.Path)
-		if clean != "/" {
-			target := filepath.Join(distDir, clean)
-			if st, err := os.Stat(target); err == nil && !st.IsDir() {
-				fileServer.ServeHTTP(w, r)
+		if clean == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+			_, _ = w.Write([]byte(homeLandingHTML))
+			return
+		}
+		target := filepath.Join(distDir, clean)
+		if st, err := os.Stat(target); err == nil && !st.IsDir() {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		// Forward ComfyUI root-level API/WS/assets requests when user is authenticated
+		if _, ok := auth.CurrentUser(r); ok {
+			if acc, sid, matched := tunnels.ResolveComfyFallback(r); matched {
+				tunnels.ProxyTo(w, r, acc, sid, "")
 				return
-			}
-			// Forward ComfyUI root-level API/WS/assets requests when user is authenticated
-			if _, ok := auth.CurrentUser(r); ok {
-				if acc, sid, matched := tunnels.ResolveComfyFallback(r); matched {
-					tunnels.ProxyTo(w, r, acc, sid, "")
-					return
-				}
 			}
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "API 路径不存在"})
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
-		http.ServeFile(w, r, filepath.Join(distDir, "index.html"))
+		serveConsole(w, r)
 	})
 
 	srv := &http.Server{
@@ -1339,6 +1349,124 @@ func main() {
 	}
 	log.Printf("ColabUI server exited cleanly.")
 }
+
+const homeLandingHTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ColabUI Studio</title>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.65;
+      color: #1f2328;
+      background: #f6f8fa;
+    }
+    @media (prefers-color-scheme: dark) {
+      body { color: #e6edf3; background: #0d1117; }
+      .card, .hero { background: #161b22 !important; border-color: #30363d !important; }
+      .muted { color: #8b949e !important; }
+      .btn { border-color: #30363d !important; color: #e6edf3 !important; background: #21262d !important; }
+      .btn-primary { background: #2f81f7 !important; border-color: #2f81f7 !important; color: #fff !important; }
+    }
+    .wrap { max-width: 860px; margin: 48px auto; padding: 0 20px; }
+    .hero {
+      background: #fff;
+      border: 1px solid #d0d7de;
+      border-radius: 14px;
+      padding: 40px 36px;
+    }
+    h1 { margin: 0 0 10px; font-size: 30px; letter-spacing: -0.02em; }
+    .lead { margin: 0 0 24px; font-size: 16px; color: #57606a; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      height: 38px;
+      padding: 0 16px;
+      border-radius: 8px;
+      border: 1px solid #d0d7de;
+      background: #fff;
+      color: #1f2328;
+      font-size: 14px;
+      font-weight: 500;
+      text-decoration: none;
+    }
+    .btn-primary { background: #0969da; border-color: #0969da; color: #fff; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .card {
+      background: #fff;
+      border: 1px solid #d0d7de;
+      border-radius: 12px;
+      padding: 20px 22px;
+    }
+    .card h2 { margin: 0 0 6px; font-size: 15.5px; }
+    .card p { margin: 0; font-size: 13.5px; color: #57606a; }
+    .section { margin-top: 18px; }
+    .muted { color: #57606a; font-size: 13px; }
+    footer {
+      margin-top: 24px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      color: #57606a;
+    }
+    footer a { color: inherit; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="hero">
+      <h1>ColabUI Studio</h1>
+      <p class="lead muted">面向个人与团队的自托管 Google Colab 工作台，统一管理 Colab 会话、ComfyUI 生图工作流、Faster-Whisper 语音转文本以及关联 Google Drive 的文件仓库。</p>
+      <div class="actions">
+        <a class="btn btn-primary" href="/console">进入控制台</a>
+        <a class="btn" href="/privacy">隐私权政策</a>
+      </div>
+    </section>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Colab 会话管理</h2>
+        <p class="muted">查看算力余额与活跃会话状态，支持按需创建/停止、保活、实时日志推送、WebShell 与文件管理。</p>
+      </div>
+      <div class="card">
+        <h2>ComfyUI 工作台</h2>
+        <p class="muted">通过主 Google Drive（<code>AI_Studio/</code>）集中管理并同步模型、工作流与插件压缩包，自动存档生成结果。</p>
+      </div>
+      <div class="card">
+        <h2>Faster-Whisper 转写</h2>
+        <p class="muted">支持上传音视频或通过 <code>yt-dlp</code> 提取音频，在 Colab GPU 上运行语音识别并将 TXT/SRT 保存到服务器。</p>
+      </div>
+    </div>
+
+    <div class="card section">
+      <h2>Google 账号与数据使用说明（About Google Data Usage）</h2>
+      <p class="muted">ColabUI Studio 仅在用户主动授权后，于完成用户发起的操作所需的最小范围内访问其 Google 邮箱（用于识别多账号）、Colab 会话/配额信息以及 Google Drive 中 <code>AI_Studio/</code> 目录下的文件。所有授权凭证均隔离保存在私有服务器本地，不出售、不出租、不用于广告或共享给任何第三方。详情请参阅 <a href="/privacy">隐私权政策</a>。</p>
+    </div>
+
+    <footer>
+      <span>ColabUI Studio · Self-hosted Google Colab Workspace</span>
+      <span>
+        <a href="/console">控制台 (/console)</a> ·
+        <a href="/privacy">隐私权政策 (/privacy)</a>
+      </span>
+    </footer>
+  </div>
+</body>
+</html>
+`
 
 const privacyPolicyHTML = `<!doctype html>
 <html lang="zh-CN">
