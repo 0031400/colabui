@@ -638,15 +638,8 @@ func (p *progressCountingReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// CopyModelFromMasterDrive streams a model file from built-in Master Drive into the user's personal Drive without touching disk.
-func (h *UserAccountHandler) CopyModelFromMasterDrive(ctx context.Context, uid int64, masterAccessToken, masterFileID, category, filename string, totalBytes int64, onLog func(string)) error {
-	target, err := h.UserModelUploadTarget(ctx, uid, category, filename)
-	if err != nil {
-		return err
-	}
+func (h *UserAccountHandler) copySingleFileFromMaster(ctx context.Context, masterAccessToken, masterFileID, userAccessToken, dstFolderID, dstExistingID, dstName string, totalBytes int64, onLog func(string)) error {
 	streamClient := &http.Client{Timeout: 0}
-
-	// Open source stream from Master Drive
 	srcURL := "https://www.googleapis.com/drive/v3/files/" + url.PathEscape(masterFileID) + "?alt=media"
 	srcReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srcURL, nil)
 	srcReq.Header.Set("Authorization", "Bearer "+masterAccessToken)
@@ -663,24 +656,22 @@ func (h *UserAccountHandler) CopyModelFromMasterDrive(ctx context.Context, uid i
 		totalBytes = srcResp.ContentLength
 	}
 
-	// Initiate resumable upload on user's personal Drive
-	var initURL string
-	var initMethod string
+	var initURL, initMethod string
 	var metaBytes []byte
-	if target.FileID != "" {
+	if dstExistingID != "" {
 		initMethod = http.MethodPatch
-		initURL = "https://www.googleapis.com/upload/drive/v3/files/" + url.PathEscape(target.FileID) + "?uploadType=resumable"
-		metaBytes, _ = json.Marshal(map[string]any{"name": target.Name})
+		initURL = "https://www.googleapis.com/upload/drive/v3/files/" + url.PathEscape(dstExistingID) + "?uploadType=resumable"
+		metaBytes, _ = json.Marshal(map[string]any{"name": dstName})
 	} else {
 		initMethod = http.MethodPost
 		initURL = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable"
 		metaBytes, _ = json.Marshal(map[string]any{
-			"name":    target.Name,
-			"parents": []string{target.FolderID},
+			"name":    dstName,
+			"parents": []string{dstFolderID},
 		})
 	}
 	initReq, _ := http.NewRequestWithContext(ctx, initMethod, initURL, bytes.NewReader(metaBytes))
-	initReq.Header.Set("Authorization", "Bearer "+target.AccessToken)
+	initReq.Header.Set("Authorization", "Bearer "+userAccessToken)
 	initReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
 	if totalBytes > 0 {
 		initReq.Header.Set("X-Upload-Content-Length", strconv.FormatInt(totalBytes, 10))
@@ -697,7 +688,6 @@ func (h *UserAccountHandler) CopyModelFromMasterDrive(ctx context.Context, uid i
 		return fmt.Errorf("初始化个人 Drive 上传失败 (HTTP %d): %s", initResp.StatusCode, strings.TrimSpace(string(initBody)))
 	}
 
-	// Stream bytes directly from Master Drive response to Personal Drive resumable session
 	cr := &progressCountingReader{
 		r:      srcResp.Body,
 		total:  totalBytes,
@@ -720,4 +710,116 @@ func (h *UserAccountHandler) CopyModelFromMasterDrive(ctx context.Context, uid i
 		return fmt.Errorf("写入个人 Drive 失败 (HTTP %d): %s", putResp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	return nil
+}
+
+// CopyModelFromMasterDrive streams a model file or uncompressed model folder from built-in Master Drive into the user's personal Drive without touching disk.
+func (h *UserAccountHandler) CopyModelFromMasterDrive(ctx context.Context, uid int64, masterAccessToken, masterFileID, category, filename string, totalBytes int64, onLog func(string)) error {
+	// Check whether masterFileID is a folder (e.g. uncompressed Whisper model directory)
+	metaURL := "https://www.googleapis.com/drive/v3/files/" + url.PathEscape(masterFileID) + "?fields=id,name,mimeType,size"
+	metaReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
+	metaReq.Header.Set("Authorization", "Bearer "+masterAccessToken)
+	metaResp, err := h.httpClient.Do(metaReq)
+	if err != nil {
+		return fmt.Errorf("读取内置 Drive 元信息失败: %w", err)
+	}
+	metaBody, _ := io.ReadAll(io.LimitReader(metaResp.Body, 4096))
+	_ = metaResp.Body.Close()
+	if metaResp.StatusCode != http.StatusOK {
+		return fmt.Errorf("读取内置 Drive 元信息失败 (HTTP %d): %s", metaResp.StatusCode, strings.TrimSpace(string(metaBody)))
+	}
+	var srcMeta struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		MimeType string `json:"mimeType"`
+		Size     string `json:"size"`
+	}
+	if err := json.Unmarshal(metaBody, &srcMeta); err != nil {
+		return fmt.Errorf("解析内置 Drive 元信息失败: %w", err)
+	}
+
+	if srcMeta.MimeType == "application/vnd.google-apps.folder" {
+		// Ensure destination category folder and model subfolder on user's personal Drive
+		if !isValidModelCat(category) {
+			return fmt.Errorf("不支持的模型分类: %s", category)
+		}
+		dirName := strings.TrimSpace(filename)
+		if dirName == "" {
+			dirName = srcMeta.Name
+		}
+		if dirName == "" || strings.ContainsAny(dirName, `/\`) || strings.Contains(dirName, "..") {
+			return errors.New("非法模型目录名")
+		}
+		userTok, st, err := h.getUserDriveContext(ctx, uid)
+		if err != nil {
+			return err
+		}
+		dstDirID, err := h.ensureNestedPath(ctx, userTok, st.RootFolderID, sanitizeDriveSubpath(st.ModelsSubpath, "models")+"/"+category+"/"+dirName)
+		if err != nil {
+			return err
+		}
+		// List children of master folder
+		q := fmt.Sprintf("'%s' in parents and trashed = false", masterFileID)
+		listURL := "https://www.googleapis.com/drive/v3/files?q=" + url.QueryEscape(q) + "&fields=" + url.QueryEscape("files(id,name,mimeType,size)") + "&pageSize=200"
+		listReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+		listReq.Header.Set("Authorization", "Bearer "+masterAccessToken)
+		listResp, err := h.httpClient.Do(listReq)
+		if err != nil {
+			return fmt.Errorf("列出内置 Drive 目录失败: %w", err)
+		}
+		listBody, _ := io.ReadAll(io.LimitReader(listResp.Body, 1<<20))
+		_ = listResp.Body.Close()
+		if listResp.StatusCode != http.StatusOK {
+			return fmt.Errorf("列出内置 Drive 目录失败 (HTTP %d): %s", listResp.StatusCode, strings.TrimSpace(string(listBody)))
+		}
+		var listData struct {
+			Files []struct {
+				ID       string `json:"id"`
+				Name     string `json:"name"`
+				MimeType string `json:"mimeType"`
+				Size     string `json:"size"`
+			} `json:"files"`
+		}
+		if err := json.Unmarshal(listBody, &listData); err != nil {
+			return fmt.Errorf("解析内置 Drive 目录失败: %w", err)
+		}
+		copied := 0
+		for _, f := range listData.Files {
+			if f.MimeType == "application/vnd.google-apps.folder" {
+				continue
+			}
+			sz, _ := strconv.ParseInt(f.Size, 10, 64)
+			if onLog != nil {
+				onLog(fmt.Sprintf("正在复制文件: %s (%d 字节)", f.Name, sz))
+			}
+			existingID := ""
+			safeChild := strings.ReplaceAll(f.Name, "'", "\\'")
+			fq := fmt.Sprintf("'%s' in parents and trashed=false and name='%s' and mimeType!='application/vnd.google-apps.folder'", dstDirID, safeChild)
+			fu := "https://www.googleapis.com/drive/v3/files?fields=files(id)&q=" + url.QueryEscape(fq)
+			freq, _ := http.NewRequestWithContext(ctx, http.MethodGet, fu, nil)
+			freq.Header.Set("Authorization", "Bearer "+userTok)
+			if fresp, ferr := h.httpClient.Do(freq); ferr == nil {
+				var fr struct {
+					Files []struct{ ID string `json:"id"` } `json:"files"`
+				}
+				if fresp.StatusCode == http.StatusOK && json.NewDecoder(fresp.Body).Decode(&fr) == nil && len(fr.Files) > 0 {
+					existingID = fr.Files[0].ID
+				}
+				_ = fresp.Body.Close()
+			}
+			if err := h.copySingleFileFromMaster(ctx, masterAccessToken, f.ID, userTok, dstDirID, existingID, f.Name, sz, onLog); err != nil {
+				return err
+			}
+			copied++
+		}
+		if copied == 0 {
+			return errors.New("内置 Drive 模型目录为空")
+		}
+		return nil
+	}
+
+	target, err := h.UserModelUploadTarget(ctx, uid, category, filename)
+	if err != nil {
+		return err
+	}
+	return h.copySingleFileFromMaster(ctx, masterAccessToken, masterFileID, target.AccessToken, target.FolderID, target.FileID, target.Name, totalBytes, onLog)
 }
