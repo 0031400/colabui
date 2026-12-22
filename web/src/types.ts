@@ -8,6 +8,7 @@ export type ModelCategory =
   | 'controlnet'
   | 'upscale_models'
   | 'embeddings'
+  | 'whisper'
 
 export interface AgentTelemetry {
   comfy_running: boolean

@@ -392,6 +392,7 @@ var userModelCats = []string{
 	"controlnet",
 	"upscale_models",
 	"embeddings",
+	"whisper",
 }
 
 func isValidModelCat(cat string) bool {

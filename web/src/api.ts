@@ -10,6 +10,7 @@ export const MODEL_CATEGORIES: ModelCategory[] = [
   'controlnet',
   'upscale_models',
   'embeddings',
+  'whisper',
 ]
 
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {

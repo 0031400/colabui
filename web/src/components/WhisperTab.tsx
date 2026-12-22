@@ -118,6 +118,7 @@ export default function WhisperTab({
 
   const [submitting, setSubmitting] = useState(false)
   const [setupBusy, setSetupBusy] = useState(false)
+  const [setupBusyKey, setSetupBusyKey] = useState('')
   const [biliCookieInput, setBiliCookieInput] = useState('')
   const [biliCookieStatus, setBiliCookieStatus] = useState<{ configured: boolean; updated_at?: string }>({ configured: false })
   const [biliCookieBusy, setBiliCookieBusy] = useState(false)
@@ -196,27 +197,34 @@ export default function WhisperTab({
     [driveAssets.models],
   )
 
-  async function handleSetup(installDeps: boolean, targetModel: string) {
-    if (!selectedKey) {
-      setMsg('请先启动一个 Go Agent 在线的 Colab 会话')
-      return
-    }
-    const [account, sid] = selectedKey.split('/')
+  async function handleSetupForSession(account: string, sid: string, installDeps: boolean, targetModel: string) {
+    const key = `${account}/${sid}`
     setSetupBusy(true)
+    setSetupBusyKey(key)
     setMsg('')
     try {
       await api(`/api/whisper/session/${encodeURIComponent(account)}/${encodeURIComponent(sid)}/setup`, {
         method: 'POST',
         body: JSON.stringify({ install_deps: installDeps, model: targetModel.trim() }),
       })
-      setMsg(`已下发任务到 ${selectedKey}，可在「任务列表」查看实时进度`)
+      setMsg(`已下发安装任务到 ${key}，可在「任务列表」查看实时进度`)
       await refresh()
       onSwitchSection?.('tasks')
     } catch (err: any) {
       setMsg(`操作失败：${err.message}`)
     } finally {
       setSetupBusy(false)
+      setSetupBusyKey('')
     }
+  }
+
+  async function handleSetup(installDeps: boolean, targetModel: string) {
+    if (!selectedKey) {
+      setMsg('请先启动一个 Go Agent 在线的 Colab 会话')
+      return
+    }
+    const [account, sid] = selectedKey.split('/')
+    return handleSetupForSession(account, sid, installDeps, targetModel)
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -380,66 +388,105 @@ export default function WhisperTab({
       </div>
 
       {/* 1. 环境配置 */}
-      {section === 'env' && (
-        <div className="card">
-          <div className="flex-between" style={{ marginBottom: 14 }}>
-            <div>
-              <h3 style={{ margin: 0 }}>Whisper 运行环境</h3>
-              <div className="hint" style={{ marginTop: 4 }}>
-                依赖包（<code>faster-whisper + yt-dlp + nvidia-cublas-cu12</code>）缓存于主 Drive 的{' '}
-                <code>AI_Studio/whisper/wheels/</code>，新建会话后可直接离线恢复。
-              </div>
-            </div>
-            <div className="toolbar">
-              <button
-                className="btn btn-sm"
-                disabled={setupBusy || !selectedKey}
-                onClick={() => handleSetup(true, '')}
-              >
-                {setupBusy ? '下发中...' : '安装 Whisper 环境'}
-              </button>
-              <button
-                className="btn btn-sm btn-primary"
-                disabled={setupBusy || !selectedKey}
-                onClick={() => handleSetup(true, model)}
-              >
-                一键初始化（环境 + {model}）
-              </button>
-            </div>
-          </div>
-
-          <div className="session-card">
-            <div className="session-head">
-              <div className="session-title">
-                <span style={{ fontWeight: 600 }}>主 Drive 依赖库缓存</span>
-                {driveAssets.wheels.length > 0 ? (
-                  <span className="badge badge-green">已缓存</span>
-                ) : (
-                  <span className="badge badge-amber">未缓存（首次安装后自动上传）</span>
-                )}
+      {section === 'env' && (() => {
+        const allSessions = (accounts || []).flatMap((a: any) =>
+          (a.sessions || [])
+            .filter((s: any) => !s.orphan)
+            .map((s: any) => ({
+              key: `${a.name}/${s.name}`,
+              account: a.name,
+              sid: s.name,
+              hardware: s.hardware || 'Unknown',
+              agentOnline: !!s.agent_online,
+              telemetry: s.telemetry || null,
+            })),
+        )
+        return (
+          <div className="card">
+            <div className="flex-between" style={{ marginBottom: 14 }}>
+              <div>
+                <h3 style={{ margin: 0 }}>会话环境安装（仅安装环境，不下载模型）</h3>
+                <div className="hint" style={{ marginTop: 4 }}>
+                  依赖包（<code>faster-whisper + yt-dlp + nvidia-cublas-cu12</code>）缓存于主 Drive 的{' '}
+                  <code>AI_Studio/whisper/wheels/</code>，每个会话可独立安装恢复。
+                </div>
               </div>
               <button className="btn btn-sm btn-ghost" onClick={refreshDriveAssets}>
                 检查缓存
               </button>
             </div>
-            <div className="session-meta">
-              {driveAssets.wheels.length > 0 ? (
-                driveAssets.wheels.map((w) => (
-                  <span key={w.id}>
-                    {w.name} ({fmtBytes(w.size_bytes)})
-                  </span>
-                ))
-              ) : (
-                <span>路径：AI_Studio/whisper/wheels/whisper_wheels.tar.gz</span>
-              )}
+
+            {allSessions.length === 0 ? (
+              <div style={{ color: 'var(--muted)', fontSize: 13.5, padding: '20px 0', textAlign: 'center' }}>
+                当前暂无活跃 Colab 会话，请先在「账号与会话」中新建会话。
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 12, marginBottom: 14 }}>
+                {allSessions.map((s) => (
+                  <div className="session-card" key={s.key}>
+                    <div className="session-head">
+                      <div className="session-title">
+                        <span style={{ fontWeight: 600 }}>{s.key}</span>
+                        <span className="badge">{s.hardware}</span>
+                        {s.agentOnline ? (
+                          <span className="badge badge-green">Agent 在线</span>
+                        ) : (
+                          <span className="badge badge-amber">Agent 离线</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="session-meta" style={{ marginBottom: 10 }}>
+                      {s.telemetry && s.telemetry.disk_total_gb > 0 ? (
+                        <span>
+                          磁盘剩余 {s.telemetry.disk_free_gb.toFixed(1)} / {s.telemetry.disk_total_gb.toFixed(1)} GB
+                        </span>
+                      ) : (
+                        <span>{s.agentOnline ? '已连接，可下发环境安装任务' : '等待 Agent 上线'}</span>
+                      )}
+                    </div>
+                    <button
+                      className="btn btn-sm btn-primary"
+                      style={{ width: '100%' }}
+                      disabled={!s.agentOnline || (setupBusy && setupBusyKey === s.key)}
+                      onClick={() => handleSetupForSession(s.account, s.sid, true, '')}
+                    >
+                      {setupBusy && setupBusyKey === s.key ? '下发中...' : '安装环境（不安装模型）'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="session-card">
+              <div className="session-head">
+                <div className="session-title">
+                  <span style={{ fontWeight: 600 }}>主 Drive 依赖库缓存</span>
+                  {driveAssets.wheels.length > 0 ? (
+                    <span className="badge badge-green">已缓存</span>
+                  ) : (
+                    <span className="badge badge-amber">未缓存（首次安装后自动上传）</span>
+                  )}
+                </div>
+              </div>
+              <div className="session-meta">
+                {driveAssets.wheels.length > 0 ? (
+                  driveAssets.wheels.map((w) => (
+                    <span key={w.id}>
+                      {w.name} ({fmtBytes(w.size_bytes)})
+                    </span>
+                  ))
+                ) : (
+                  <span>路径：AI_Studio/whisper/wheels/whisper_wheels.tar.gz</span>
+                )}
+              </div>
+            </div>
+
+            <div className="hint" style={{ marginTop: 12 }}>
+              提示：Colab CUDA 13 镜像会自动补装 <code>nvidia-cublas-cu12</code> 并注入 <code>LD_LIBRARY_PATH</code>，同时使用 <code>ffmpeg</code> 解码音频以兼容 Python 3.13。
             </div>
           </div>
-
-          <div className="hint" style={{ marginTop: 12 }}>
-            提示：Colab CUDA 13 镜像会自动补装 <code>nvidia-cublas-cu12</code> 并注入 <code>LD_LIBRARY_PATH</code>，同时使用 <code>ffmpeg</code> 解码音频以兼容 Python 3.13。
-          </div>
-        </div>
-      )}
+        )
+      })()}
 
       {section === 'env' && (
         <div className="card">

@@ -23,6 +23,7 @@ MODEL_CATS = [
     "controlnet",
     "upscale_models",
     "embeddings",
+    "whisper",
 ]
 
 
@@ -99,6 +100,31 @@ def cmd_models():
             }
             for f in sorted(files, key=lambda x: x["name"].lower())
         ]
+
+    # Also surface existing cached Whisper models stored under AI_Studio/whisper/models
+    whisper_id = find_folder(svc, ai_id, "whisper") if ai_id else None
+    w_models_id = find_folder(svc, whisper_id, "models") if whisper_id else None
+    if w_models_id:
+        w_files = svc.files().list(
+            q=f"'{w_models_id}' in parents and mimeType != '{FOLDER_MIME}' and trashed = false",
+            fields="files(id, name, size, modifiedTime, webViewLink)",
+            pageSize=200,
+        ).execute().get("files", [])
+        seen_ids = {x["id"] for x in result.get("whisper", [])}
+        extra = [
+            {
+                "id": f["id"],
+                "name": f["name"],
+                "category": "whisper",
+                "size_bytes": int(f.get("size", 0)),
+                "modified_time": f.get("modifiedTime", ""),
+                "web_view_link": f.get("webViewLink", ""),
+            }
+            for f in sorted(w_files, key=lambda x: x["name"].lower())
+            if f["id"] not in seen_ids
+        ]
+        result["whisper"] = result.get("whisper", []) + extra
+
     print(json.dumps(result))
 
 

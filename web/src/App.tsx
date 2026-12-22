@@ -1015,6 +1015,13 @@ export default function App() {
 
         <nav className="sidebar-nav">
           <div className="nav-group-label">公共</div>
+          <button className={`nav-item ${tab === 'settings' ? 'active' : ''}`} onClick={() => switchTab('settings')}>
+            <span className="nav-item-left">
+              <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg>
+              <span>个人设置</span>
+            </span>
+          </button>
+
           <button className={`nav-item ${tab === 'accounts' ? 'active' : ''}`} onClick={() => switchTab('accounts')}>
             <span className="nav-item-left">
               <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
@@ -1023,14 +1030,6 @@ export default function App() {
             <span className="nav-count">{accounts.length}</span>
           </button>
 
-          <button className={`nav-item ${tab === 'settings' ? 'active' : ''}`} onClick={() => switchTab('settings')}>
-            <span className="nav-item-left">
-              <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg>
-              <span>个人设置</span>
-            </span>
-          </button>
-
-          <div className="nav-group-label">ComfyUI</div>
           <button className={`nav-item ${tab === 'models' ? 'active' : ''}`} onClick={() => switchTab('models')}>
             <span className="nav-item-left">
               <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /></svg>
@@ -1038,6 +1037,8 @@ export default function App() {
             </span>
             <span className="nav-count">{allModels.length}</span>
           </button>
+
+          <div className="nav-group-label">ComfyUI</div>
 
           <button className={`nav-item ${tab === 'sync' ? 'active' : ''}`} onClick={() => switchTab('sync')}>
             <span className="nav-item-left">
