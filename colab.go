@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,22 +13,28 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 type ColabSession struct {
-	Name     string `json:"name"`
-	Endpoint string `json:"endpoint"`
-	Hardware string `json:"hardware"`
-	Shape    string `json:"shape"`
-	Variant  string `json:"variant"`
-	Orphan   bool   `json:"orphan"`
+	Name            string `json:"name"`
+	Endpoint        string `json:"endpoint"`
+	Hardware        string `json:"hardware"`
+	Shape           string `json:"shape"`
+	Variant         string `json:"variant"`
+	Orphan          bool   `json:"orphan"`
+	ComfyRunning    bool   `json:"comfy_running"`
+	TunnelEnabled   bool   `json:"tunnel_enabled"`
+	TunnelConnected bool   `json:"tunnel_connected"`
+	ProxyPath       string `json:"proxy_path,omitempty"`
 }
 
 type AccountStatus struct {
 	Name              string         `json:"name"`
+	Email             string         `json:"email"`
 	HasToken          bool           `json:"has_token"`
 	Balance           string         `json:"balance"`
 	UsageRate         string         `json:"usage_rate"`
@@ -46,9 +53,10 @@ type pendingOAuth struct {
 }
 
 type ColabManager struct {
-	baseDir string
-	mu      sync.RWMutex
-	cache   map[string]AccountStatus
+	baseDir    string
+	mu         sync.RWMutex
+	cache      map[string]AccountStatus
+	comfyState map[string]bool // "acc/sid" -> running
 
 	oauthMu sync.Mutex
 	pending map[string]*pendingOAuth
@@ -62,10 +70,54 @@ var (
 
 func NewColabManager(baseDir string) *ColabManager {
 	return &ColabManager{
-		baseDir: baseDir,
-		cache:   make(map[string]AccountStatus),
-		pending: make(map[string]*pendingOAuth),
+		baseDir:    baseDir,
+		cache:      make(map[string]AccountStatus),
+		comfyState: make(map[string]bool),
+		pending:    make(map[string]*pendingOAuth),
 	}
+}
+
+func (c *ColabManager) SetComfyRunning(acc, sid string, running bool) {
+	c.mu.Lock()
+	if running {
+		c.comfyState[acc+"/"+sid] = true
+	} else {
+		delete(c.comfyState, acc+"/"+sid)
+	}
+	c.mu.Unlock()
+}
+
+func (c *ColabManager) IsComfyRunning(acc, sid string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.comfyState[acc+"/"+sid]
+}
+
+func (c *ColabManager) getAccountEmail(ctx context.Context, acc string) string {
+	profilePath := filepath.Join(c.baseDir, "accounts", acc, "profile.json")
+	if b, err := os.ReadFile(profilePath); err == nil {
+		var p struct {
+			Email string `json:"email"`
+		}
+		if json.Unmarshal(b, &p) == nil && p.Email != "" {
+			return p.Email
+		}
+	}
+	eCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(eCtx, filepath.Join(c.baseDir, ".venv", "bin", "python"), filepath.Join(c.baseDir, "account_info.py"), acc)
+	cmd.Dir = c.baseDir
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	var res struct {
+		Email string `json:"email"`
+	}
+	if json.Unmarshal(out, &res) == nil {
+		return res.Email
+	}
+	return ""
 }
 
 func (c *ColabManager) ValidateAccountName(name string) error {
@@ -141,6 +193,8 @@ func (c *ColabManager) RefreshAccount(ctx context.Context, acc string) AccountSt
 		return st
 	}
 
+	st.Email = c.getAccountEmail(ctx, acc)
+
 	uCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	uOut, uErr := c.RunColab(uCtx, acc, "usage")
@@ -196,9 +250,32 @@ func (c *ColabManager) ListAccounts(ctx context.Context, forceRefresh bool) ([]A
 	return res, nil
 }
 
+func (c *ColabManager) NextSessionID(acc string) string {
+	c.mu.RLock()
+	st, ok := c.cache[acc]
+	c.mu.RUnlock()
+	used := make(map[string]bool)
+	if ok {
+		for _, s := range st.Sessions {
+			used[s.Name] = true
+		}
+	}
+	for i := 0; i < 100; i++ {
+		id := strconv.Itoa(i)
+		if !used[id] {
+			return id
+		}
+	}
+	return fmt.Sprintf("s%d", time.Now().Unix()%10000)
+}
+
 func (c *ColabManager) StartSession(ctx context.Context, acc, sessionName, gpu string) (string, error) {
+	sessionName = strings.TrimSpace(sessionName)
 	if sessionName == "" {
-		sessionName = "studio"
+		sessionName = c.NextSessionID(acc)
+	}
+	if !validSIDRe.MatchString(sessionName) {
+		return "", errors.New("会话 ID 仅允许 1-16 位字母、数字、下划线或短横线")
 	}
 	args := []string{"new", "-s", sessionName}
 	gpu = strings.ToUpper(strings.TrimSpace(gpu))
@@ -206,6 +283,17 @@ func (c *ColabManager) StartSession(ctx context.Context, acc, sessionName, gpu s
 		args = append(args, "--gpu", gpu)
 	}
 	out, err := c.RunColab(ctx, acc, args...)
+	c.RefreshAccount(ctx, acc)
+	return out, err
+}
+
+func (c *ColabManager) StopSession(ctx context.Context, acc, target string) (string, error) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return "", errors.New("会话标识不能为空")
+	}
+	out, err := c.RunColab(ctx, acc, "stop", "-s", target)
+	c.SetComfyRunning(acc, target, false)
 	c.RefreshAccount(ctx, acc)
 	return out, err
 }
@@ -226,6 +314,13 @@ func (c *ColabManager) StopAllSessions(ctx context.Context, acc string) (string,
 			logs = append(logs, strings.TrimSpace(o))
 		}
 	}
+	c.mu.Lock()
+	for k := range c.comfyState {
+		if strings.HasPrefix(k, acc+"/") {
+			delete(c.comfyState, k)
+		}
+	}
+	c.mu.Unlock()
 	c.RefreshAccount(ctx, acc)
 	return strings.Join(logs, "\n"), nil
 }
@@ -338,6 +433,7 @@ func (c *ColabManager) CompleteAccountOAuth(ctx context.Context, acc, code strin
 		if err != nil {
 			return AccountStatus{}, fmt.Errorf("授权失败: %s", strings.TrimSpace(out))
 		}
+		_ = os.Remove(filepath.Join(c.baseDir, "accounts", acc, "profile.json"))
 		return c.RefreshAccount(ctx, acc), nil
 	case <-time.After(25 * time.Second):
 		_ = p.cmd.Process.Kill()

@@ -555,6 +555,220 @@ print("Tunnel agent started (pid=%d), connecting to %s" %% (proc.pid, %q), flush
 	}
 }
 
+func (jm *JobManager) StartSessionComfyUI(acc, sid, checkpoint string) (*Job, error) {
+	if err := jm.colab.ValidateAccountName(acc); err != nil {
+		return nil, err
+	}
+	sid = strings.TrimSpace(sid)
+	if !validSIDRe.MatchString(sid) {
+		return nil, fmt.Errorf("会话 ID 格式非法")
+	}
+
+	j := &Job{
+		ID:        fmt.Sprintf("comfy-%d", time.Now().UnixMilli()),
+		Type:      "comfy_start",
+		Account:   acc,
+		Hardware:  "session:" + sid,
+		Status:    "running",
+		Summary:   fmt.Sprintf("开启 ComfyUI (%s / 会话 %s)", acc, sid),
+		CreatedAt: time.Now().Format(time.RFC3339),
+	}
+	jm.mu.Lock()
+	jm.jobs = append([]*Job{j}, jm.jobs...)
+	jm.saveLocked()
+	jm.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		accSh := filepath.Join(jm.baseDir, "colab_acc.sh")
+
+		if checkpoint != "" {
+			for _, pair := range [][2]string{
+				{"accounts/acc1/drive_token.json", "/content/.drive_token.json"},
+				{"colab_scripts/drive_sync.py", "/content/drive_sync.py"},
+			} {
+				if err := jm.runStreamCmd(ctx, j, accSh, []string{acc, "upload", "-s", sid, pair[0], pair[1]}, ""); err != nil {
+					jm.finish(j, "failed", "上传同步脚本失败: "+err.Error())
+					return
+				}
+			}
+		}
+
+		pyPayload := fmt.Sprintf(`import os, re, subprocess, sys, time, urllib.request
+sys.path.insert(0, "/content")
+
+if not os.path.exists("/content/ComfyUI"):
+    print("Cloning ComfyUI...", flush=True)
+    subprocess.run(["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git", "/content/ComfyUI"], check=True)
+    reqs = [l.strip() for l in open("/content/ComfyUI/requirements.txt") if l.strip() and not l.strip().startswith("#") and not re.match(r"^(torch|torchvision|torchaudio)\b", l.strip(), re.I)]
+    open("/tmp/comfy_reqs.txt", "w").write("\n".join(reqs) + "\n")
+    print(f"Installing {len(reqs)} ComfyUI deps...", flush=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", "/tmp/comfy_reqs.txt"], check=True)
+
+ckpt = %q
+if ckpt:
+    dst = os.path.join("/content/ComfyUI/models/checkpoints", ckpt)
+    if not os.path.exists(dst):
+        print(f"Pulling checkpoint {ckpt} from acc1 Drive...", flush=True)
+        import drive_sync
+        drive_sync.cmd_pull_model("models/checkpoints/" + ckpt, dst)
+
+def comfy_alive():
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8188/system_stats", timeout=2) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+if not comfy_alive():
+    import torch
+    cmd = [sys.executable, "main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch"]
+    if not torch.cuda.is_available():
+        cmd.append("--cpu")
+    print("Starting ComfyUI:", " ".join(cmd), flush=True)
+    log_f = open("/tmp/comfyui.log", "ab")
+    subprocess.Popen(cmd, cwd="/content/ComfyUI", stdout=log_f, stderr=log_f, start_new_session=True)
+    ok = False
+    for i in range(60):
+        time.sleep(2)
+        if comfy_alive():
+            ok = True
+            print(f"ComfyUI ready on 127.0.0.1:8188 ({(i+1)*2}s)", flush=True)
+            break
+    if not ok:
+        print("ComfyUI failed to start! Tail /tmp/comfyui.log:", flush=True)
+        print(open("/tmp/comfyui.log", errors="ignore").read()[-2000:], flush=True)
+        sys.exit(1)
+else:
+    print("ComfyUI already running on 127.0.0.1:8188", flush=True)
+
+if os.path.exists("/content/.drive_token.json"):
+    os.remove("/content/.drive_token.json")
+`, checkpoint)
+
+		if err := jm.runStreamCmd(ctx, j, accSh, []string{acc, "exec", "-s", sid, "--timeout", "600"}, pyPayload); err != nil {
+			jm.finish(j, "failed", "开启 ComfyUI 失败，请查看任务日志")
+			return
+		}
+		jm.colab.SetComfyRunning(acc, sid, true)
+		jm.finish(j, "succeeded", "")
+	}()
+	return j, nil
+}
+
+func (jm *JobManager) StopSessionComfyUI(ctx context.Context, acc, sid string) error {
+	if err := jm.colab.ValidateAccountName(acc); err != nil {
+		return err
+	}
+	sid = strings.TrimSpace(sid)
+	if !validSIDRe.MatchString(sid) {
+		return fmt.Errorf("会话 ID 格式非法")
+	}
+	py := `import subprocess
+subprocess.run(["pkill", "-f", "ComfyUI/main.py"], check=False)
+subprocess.run(["pkill", "-f", "main.py --listen"], check=False)
+print("ComfyUI stopped")
+`
+	cmd := exec.CommandContext(ctx, filepath.Join(jm.baseDir, "colab_acc.sh"), acc, "exec", "-s", sid, "--timeout", "30")
+	cmd.Dir = jm.baseDir
+	cmd.Stdin = strings.NewReader(py)
+	out, err := cmd.CombinedOutput()
+	jm.colab.SetComfyRunning(acc, sid, false)
+	if err != nil {
+		return fmt.Errorf("关闭 ComfyUI 失败: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (jm *JobManager) StartSessionTunnel(ctx context.Context, acc, sid, fallbackPublicURL string) (*TunnelRecord, error) {
+	if err := jm.colab.ValidateAccountName(acc); err != nil {
+		return nil, err
+	}
+	sid = strings.TrimSpace(sid)
+	if !validSIDRe.MatchString(sid) {
+		return nil, fmt.Errorf("会话 ID 格式非法")
+	}
+	pubURL := strings.TrimRight(strings.TrimSpace(jm.auth.Config().PublicURL), "/")
+	if pubURL == "" {
+		pubURL = strings.TrimRight(strings.TrimSpace(fallbackPublicURL), "/")
+	}
+	if pubURL == "" {
+		return nil, fmt.Errorf("请先在右上角「转发设置」中配置公网转发地址 (public_url)")
+	}
+
+	rec, err := jm.tunnels.EnsureTunnel(acc, sid, sid, "")
+	if err != nil {
+		return nil, err
+	}
+
+	accSh := filepath.Join(jm.baseDir, "colab_acc.sh")
+	upCmd := exec.CommandContext(ctx, accSh, acc, "upload", "-s", sid, "colab_scripts/tunnel_agent.py", "/content/tunnel_agent.py")
+	upCmd.Dir = jm.baseDir
+	if out, err := upCmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("上传转发代理失败: %s", strings.TrimSpace(string(out)))
+	}
+
+	py := fmt.Sprintf(`import os, subprocess, sys, time
+subprocess.run(["pkill", "-f", "tunnel_agent.py"], check=False)
+time.sleep(0.3)
+env = os.environ.copy()
+env["TUNNEL_PUBLIC_URL"] = %q
+env["TUNNEL_ACCOUNT"] = %q
+env["TUNNEL_SID"] = %q
+env["TUNNEL_TOKEN"] = %q
+env["COMFY_HOST"] = "127.0.0.1"
+env["COMFY_PORT"] = "8188"
+log_f = open("/tmp/tunnel_agent.log", "ab")
+proc = subprocess.Popen([sys.executable, "/content/tunnel_agent.py"], env=env, stdout=log_f, stderr=log_f, start_new_session=True)
+time.sleep(1.5)
+if proc.poll() is not None:
+    print(open("/tmp/tunnel_agent.log", errors="ignore").read()[-1000:])
+    sys.exit(1)
+print("tunnel_agent started pid=", proc.pid)
+`, pubURL, acc, sid, rec.Token)
+
+	execCmd := exec.CommandContext(ctx, accSh, acc, "exec", "-s", sid, "--timeout", "45")
+	execCmd.Dir = jm.baseDir
+	execCmd.Stdin = strings.NewReader(py)
+	if out, err := execCmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("启动转发代理失败: %s", strings.TrimSpace(string(out)))
+	}
+
+	for i := 0; i < 12; i++ {
+		if jm.tunnels.IsConnected(rec.Key) {
+			break
+		}
+		time.Sleep(1 * time.Second)
+	}
+
+	pub := *rec
+	pub.Token = ""
+	pub.Connected = jm.tunnels.IsConnected(rec.Key)
+	return &pub, nil
+}
+
+func (jm *JobManager) StopSessionTunnel(ctx context.Context, acc, sid string) error {
+	if err := jm.colab.ValidateAccountName(acc); err != nil {
+		return err
+	}
+	sid = strings.TrimSpace(sid)
+	jm.tunnels.RemoveTunnel(acc, sid)
+
+	// Best-effort stop agent inside Colab
+	py := `import subprocess
+subprocess.run(["pkill", "-f", "tunnel_agent.py"], check=False)
+print("tunnel_agent stopped")
+`
+	sCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(sCtx, filepath.Join(jm.baseDir, "colab_acc.sh"), acc, "exec", "-s", sid, "--timeout", "20")
+	cmd.Dir = jm.baseDir
+	cmd.Stdin = strings.NewReader(py)
+	_, _ = cmd.CombinedOutput()
+	return nil
+}
+
 func truncate(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {

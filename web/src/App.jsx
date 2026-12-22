@@ -64,18 +64,12 @@ export default function App() {
   const [models, setModels] = useState({})
   const [outputs, setOutputs] = useState([])
   const [jobs, setJobs] = useState([])
-  const [tunnels, setTunnels] = useState([])
   const [publicUrl, setPublicUrl] = useState('')
   const [selectedJobId, setSelectedJobId] = useState('')
   const [busyMsg, setBusyMsg] = useState('')
 
-  // Proxy start form
-  const [proxyForm, setProxyForm] = useState({
-    account: 'acc1',
-    sid: '0',
-    hardware: 'T4',
-    checkpoint: '',
-  })
+  // Per-account "add session" form state: { [accName]: { sid: '', gpu: 'T4' } }
+  const [newSess, setNewSess] = useState({})
 
   // Config modal
   const [cfgModal, setCfgModal] = useState(false)
@@ -145,24 +139,19 @@ export default function App() {
 
   const loadAll = useCallback(async (forceAcc = false) => {
     try {
-      const [accRes, qRes, mRes, oRes, jRes, tRes] = await Promise.all([
+      const [accRes, qRes, mRes, oRes, jRes] = await Promise.all([
         api(`/api/accounts${forceAcc ? '?refresh=1' : ''}`),
         api('/api/drive/quota').catch(() => null),
         api('/api/drive/models').catch(() => ({})),
         api('/api/drive/outputs').catch(() => []),
         api('/api/jobs').catch(() => []),
-        api('/api/tunnels').catch(() => null),
       ])
       setAccounts(accRes.accounts || [])
+      if (accRes.public_url !== undefined) setPublicUrl(accRes.public_url || '')
       if (accRes.active_account) {
         setAuth((a) => ({ ...a, activeAccount: accRes.active_account }))
         setGen((g) => ({ ...g, account: accRes.active_account }))
         setDl((d) => ({ ...d, account: accRes.active_account }))
-        setProxyForm((p) => ({ ...p, account: accRes.active_account }))
-      }
-      if (tRes) {
-        setTunnels(tRes.tunnels || [])
-        setPublicUrl(tRes.public_url || '')
       }
       if (qRes) setQuota(qRes)
       if (mRes) {
@@ -206,12 +195,8 @@ export default function App() {
     if (!hasRunning) return
     const t = setInterval(async () => {
       try {
-        const [list, tRes] = await Promise.all([
-          api('/api/jobs'),
-          api('/api/tunnels').catch(() => null),
-        ])
+        const list = await api('/api/jobs')
         setJobs(list)
-        if (tRes) setTunnels(tRes.tunnels || [])
         if (!list.some((j) => j.status === 'running')) {
           api('/api/drive/outputs').then(setOutputs).catch(() => {})
           refreshModelsAndQuota()
@@ -418,17 +403,16 @@ export default function App() {
     }
   }
 
-  async function onStartProxy(custom) {
-    const payload = custom || proxyForm
-    setBusyMsg(`正在启动 ${payload.account}/${payload.sid || '0'} ComfyUI 转发...`)
+  async function onCreateSession(acc) {
+    const spec = newSess[acc] || { sid: '', gpu: 'T4' }
+    setBusyMsg(`正在为 ${acc} 新增 ${spec.gpu} 会话...`)
     try {
-      const res = await api('/api/tunnels/start', { method: 'POST', body: JSON.stringify(payload) })
-      if (res.job) {
-        setJobs((prev) => [res.job, ...prev])
-        setSelectedJobId(res.job.id)
-      }
-      const tRes = await api('/api/tunnels').catch(() => null)
-      if (tRes) setTunnels(tRes.tunnels || [])
+      await api(`/api/accounts/${acc}/sessions`, {
+        method: 'POST',
+        body: JSON.stringify({ sid: (spec.sid || '').trim(), gpu: spec.gpu || 'T4' }),
+      })
+      setNewSess((prev) => ({ ...prev, [acc]: { sid: '', gpu: spec.gpu || 'T4' } }))
+      await loadAll(true)
     } catch (err) {
       alert(err.message)
     } finally {
@@ -436,14 +420,73 @@ export default function App() {
     }
   }
 
-  async function onStopTunnel(acc, sid) {
-    if (!confirm(`确定断开 /comfyui/${acc}/${sid}/ 的转发通道吗？（不会直接销毁 Colab 容器）`)) return
+  async function onDeleteSession(acc, s) {
+    const label = s.orphan ? s.endpoint : s.name
+    if (!confirm(`确定删除 ${acc} 的会话 [${label}] (${s.hardware}) 吗？`)) return
+    setBusyMsg(`正在删除 ${acc} 会话 [${label}]...`)
     try {
-      await api(`/api/tunnels/${acc}/${sid}/stop`, { method: 'POST' })
-      const tRes = await api('/api/tunnels').catch(() => null)
-      if (tRes) setTunnels(tRes.tunnels || [])
+      const sidParam = encodeURIComponent(s.orphan ? 'orphan' : s.name)
+      const qs = s.orphan ? `?endpoint=${encodeURIComponent(s.endpoint)}` : ''
+      await api(`/api/accounts/${acc}/sessions/${sidParam}${qs}`, { method: 'DELETE' })
+      await loadAll(true)
     } catch (err) {
       alert(err.message)
+    } finally {
+      setBusyMsg('')
+    }
+  }
+
+  async function onStartComfyUI(acc, sid) {
+    setBusyMsg(`正在会话 ${acc}/${sid} 开启 ComfyUI...`)
+    try {
+      const res = await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/comfyui/start`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      if (res.job) {
+        setJobs((prev) => [res.job, ...prev])
+        setSelectedJobId(res.job.id)
+      }
+    } catch (err) {
+      alert(err.message)
+    } finally {
+      setBusyMsg('')
+    }
+  }
+
+  async function onStopComfyUI(acc, sid) {
+    setBusyMsg(`正在关闭会话 ${acc}/${sid} 的 ComfyUI...`)
+    try {
+      await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/comfyui/stop`, { method: 'POST' })
+      await loadAll(false)
+    } catch (err) {
+      alert(err.message)
+    } finally {
+      setBusyMsg('')
+    }
+  }
+
+  async function onStartSessionTunnel(acc, sid) {
+    setBusyMsg(`正在开启会话 ${acc}/${sid} 转发...`)
+    try {
+      await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/tunnel/start`, { method: 'POST' })
+      await loadAll(false)
+    } catch (err) {
+      alert(err.message)
+    } finally {
+      setBusyMsg('')
+    }
+  }
+
+  async function onStopSessionTunnel(acc, sid) {
+    setBusyMsg(`正在关闭会话 ${acc}/${sid} 转发...`)
+    try {
+      await api(`/api/accounts/${acc}/sessions/${encodeURIComponent(sid)}/tunnel/stop`, { method: 'POST' })
+      await loadAll(false)
+    } catch (err) {
+      alert(err.message)
+    } finally {
+      setBusyMsg('')
     }
   }
 
@@ -540,7 +583,7 @@ export default function App() {
       <nav className="tabs">
         <button className={`tab ${tab === 'models' ? 'active' : ''}`} onClick={() => setTab('models')}>Drive 模型仓 ({allModels.length})</button>
         <button className={`tab ${tab === 'studio' ? 'active' : ''}`} onClick={() => setTab('studio')}>文生图 / 任务</button>
-        <button className={`tab ${tab === 'accounts' ? 'active' : ''}`} onClick={() => setTab('accounts')}>账号池 ({accounts.length})</button>
+        <button className={`tab ${tab === 'accounts' ? 'active' : ''}`} onClick={() => setTab('accounts')}>账号列表 ({accounts.length})</button>
         <button className={`tab ${tab === 'gallery' ? 'active' : ''}`} onClick={() => setTab('gallery')}>成品图库 ({outputs.length})</button>
       </nav>
 
@@ -817,111 +860,8 @@ export default function App() {
 
         {tab === 'accounts' && (
           <div>
-            <div className="card" style={{ marginBottom: 18 }}>
-              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
-                <div>
-                  <h2 style={{ margin: 0 }}>ComfyUI Web 转发（带登录鉴权）</h2>
-                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>
-                    转发公网地址：<code>{publicUrl || `${window.location.origin} (未配置，默认当前访问地址)`}</code>
-                    {' · '}路径格式：<code>/comfyui/&#123;账号&#125;/&#123;会话ID&#125;/</code>
-                  </div>
-                </div>
-                <button
-                  className="btn btn-sm"
-                  style={{ flex: '0 0 auto' }}
-                  onClick={() => {
-                    setCfgPublicUrl(publicUrl || window.location.origin)
-                    setCfgMsg('')
-                    setCfgModal(true)
-                  }}
-                >
-                  配置公网地址
-                </button>
-              </div>
-
-              <form
-                className="row"
-                style={{ gap: 10, alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: 14 }}
-                onSubmit={(e) => { e.preventDefault(); onStartProxy() }}
-              >
-                <div style={{ minWidth: 110 }}>
-                  <label>账号</label>
-                  <select value={proxyForm.account} onChange={(e) => setProxyForm({ ...proxyForm, account: e.target.value })}>
-                    {accounts.map((a) => <option key={a.name} value={a.name}>{a.name}</option>)}
-                  </select>
-                </div>
-                <div style={{ maxWidth: 100 }}>
-                  <label>会话 ID</label>
-                  <input value={proxyForm.sid} onChange={(e) => setProxyForm({ ...proxyForm, sid: e.target.value })} placeholder="0" required />
-                </div>
-                <div style={{ minWidth: 110 }}>
-                  <label>硬件</label>
-                  <select value={proxyForm.hardware} onChange={(e) => setProxyForm({ ...proxyForm, hardware: e.target.value })}>
-                    <option value="T4">T4 GPU</option>
-                    <option value="L4">L4 GPU</option>
-                    <option value="A100">A100 GPU</option>
-                    <option value="CPU">CPU</option>
-                  </select>
-                </div>
-                <div style={{ minWidth: 180 }}>
-                  <label>预载底模（可选）</label>
-                  <select value={proxyForm.checkpoint} onChange={(e) => setProxyForm({ ...proxyForm, checkpoint: e.target.value })}>
-                    <option value="">不预载（直接启动）</option>
-                    {ckptList.map((m) => (
-                      <option key={m.id} value={m.name}>{m.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <button className="btn btn-primary" style={{ flex: '0 0 auto' }} type="submit">
-                  启动 ComfyUI 转发
-                </button>
-              </form>
-
-              {tunnels.length > 0 ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {tunnels.map((t) => (
-                    <div className="file-row" key={t.key}>
-                      <div className="file-info">
-                        <div className="file-name">
-                          <code>/comfyui/{t.account}/{t.sid}/</code>
-                          {' '}
-                          <span className={`badge ${t.connected ? 'badge-green' : 'badge-amber'}`}>
-                            {t.connected ? '已连接' : '等待回连'}
-                          </span>
-                        </div>
-                        <div className="file-sub">
-                          <span>账号: {t.account}</span>
-                          <span>会话: {t.session_name}</span>
-                          <span>规格: {t.hardware}</span>
-                          {t.last_seen && <span>心跳: {fmtTime(t.last_seen)}</span>}
-                        </div>
-                      </div>
-                      <div className="file-actions">
-                        <a
-                          className={`btn btn-sm ${t.connected ? 'btn-primary' : ''}`}
-                          href={`/comfyui/${t.account}/${t.sid}/`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{ textDecoration: 'none' }}
-                        >
-                          打开 ComfyUI
-                        </a>
-                        <button className="btn btn-sm btn-danger" onClick={() => onStopTunnel(t.account, t.sid)}>
-                          断开
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div style={{ fontSize: 13, color: 'var(--muted)' }}>
-                  暂无活跃转发通道。点击上方「启动 ComfyUI 转发」后，将自动在 Colab 启动 ComfyUI 并建立反向加密隧道，在「文生图 / 任务」可查看启动日志。
-                </div>
-              )}
-            </div>
-
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16 }}>
-              <h2 style={{ margin: 0 }}>Google Colab 多账号池</h2>
+              <h2 style={{ margin: 0 }}>账号列表</h2>
               <button
                 className="btn btn-primary"
                 style={{ flex: '0 0 auto' }}
@@ -930,51 +870,145 @@ export default function App() {
                 + 添加 / 重登 Google 账号
               </button>
             </div>
-            <div className="cards">
+
+            {jobs.some((j) => j.type === 'comfy_start' && j.status === 'running') && (() => {
+              const cj = jobs.find((j) => j.type === 'comfy_start' && j.status === 'running')
+              return (
+                <div className="card" style={{ marginBottom: 16 }}>
+                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                    <strong>{cj.summary}</strong>
+                    <span className="badge badge-amber">启动中</span>
+                  </div>
+                  <div className="log-box" style={{ maxHeight: 160 }}>{cj.logs || '正在准备 ComfyUI 环境...'}</div>
+                </div>
+              )
+            })()}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               {accounts.map((a) => {
-                const t0 = tunnels.find((t) => t.account === a.name && t.sid === '0')
+                const spec = newSess[a.name] || { sid: '', gpu: 'T4' }
                 return (
                   <div className="card" key={a.name} style={{ borderColor: a.name === auth.activeAccount ? 'var(--accent)' : undefined }}>
-                    <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-                      <strong style={{ fontSize: 16 }}>{a.name}</strong>
-                      {a.name === auth.activeAccount ? (
-                        <span className="badge badge-green">当前主力</span>
-                      ) : (
-                        <button className="btn btn-sm" style={{ flex: '0 0 auto' }} onClick={() => onSwitchAccount(a.name)}>切换为此号</button>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 10 }}>
-                      <div>余额：{a.balance || '未知'} · 消耗：{a.usage_rate || '-'}</div>
-                      <div>活跃会话：{a.sessions?.length || 0} 个</div>
-                    </div>
-                    {a.sessions?.map((s) => (
-                      <div key={s.endpoint} className="badge badge-amber" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
-                        <span>[{s.name}] {s.hardware} ({s.shape})</span>
+                    <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 17 }}>{a.name}</strong>
+                        {a.email && <span className="badge">{a.email}</span>}
+                        {a.name === auth.activeAccount && <span className="badge badge-green">当前主力</span>}
                       </div>
-                    ))}
-                    {a.error && <div className="err-text" style={{ marginBottom: 8 }}>{a.error}</div>}
-                    <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
-                      {t0 && t0.connected ? (
-                        <a
-                          className="btn btn-sm btn-primary"
-                          href={`/comfyui/${a.name}/0/`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{ textDecoration: 'none', textAlign: 'center' }}
-                        >
-                          打开 ComfyUI (0)
-                        </a>
-                      ) : (
-                        <button
-                          className="btn btn-sm btn-primary"
-                          onClick={() => onStartProxy({ account: a.name, sid: '0', hardware: 'T4', checkpoint: ckptList[0]?.name || '' })}
-                        >
-                          启 ComfyUI 转发
-                        </button>
-                      )}
-                      <button className="btn btn-sm" onClick={() => onStartRuntime(a.name, 'CPU')}>开 CPU</button>
-                      <button className="btn btn-sm btn-danger" onClick={() => onStopAll(a.name)}>全部停机</button>
+                      <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
+                        {a.name !== auth.activeAccount && (
+                          <button className="btn btn-sm" onClick={() => onSwitchAccount(a.name)}>切换为此号</button>
+                        )}
+                        <button className="btn btn-sm btn-danger" onClick={() => onStopAll(a.name)}>全部停机</button>
+                      </div>
                     </div>
+
+                    <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 12 }}>
+                      余额：{a.balance || '未知'} · 消耗：{a.usage_rate || '-'} · 活跃会话：{a.sessions?.length || 0} 个
+                    </div>
+                    {a.error && <div className="err-text" style={{ marginBottom: 10 }}>{a.error}</div>}
+
+                    <div
+                      className="row"
+                      style={{
+                        gap: 8,
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        padding: '10px 12px',
+                        background: 'rgba(255,255,255,0.03)',
+                        borderRadius: 8,
+                        marginBottom: 12,
+                      }}
+                    >
+                      <span style={{ fontSize: 13, color: 'var(--muted)', flex: '0 0 auto' }}>新增会话：</span>
+                      <select
+                        style={{ width: 130, flex: '0 0 auto', padding: '5px 8px' }}
+                        value={spec.gpu}
+                        onChange={(e) => setNewSess((p) => ({ ...p, [a.name]: { ...spec, gpu: e.target.value } }))}
+                      >
+                        <option value="T4">T4 GPU</option>
+                        <option value="L4">L4 GPU</option>
+                        <option value="A100">A100 GPU</option>
+                        <option value="CPU">CPU</option>
+                      </select>
+                      <input
+                        style={{ width: 130, flex: '0 0 auto', padding: '5px 8px' }}
+                        placeholder="会话ID (默认 0,1...)"
+                        value={spec.sid}
+                        onChange={(e) => setNewSess((p) => ({ ...p, [a.name]: { ...spec, sid: e.target.value } }))}
+                      />
+                      <button
+                        className="btn btn-sm btn-primary"
+                        style={{ flex: '0 0 auto' }}
+                        onClick={() => onCreateSession(a.name)}
+                      >
+                        + 新增会话
+                      </button>
+                    </div>
+
+                    <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>会话列表</div>
+                    {(!a.sessions || a.sessions.length === 0) ? (
+                      <div style={{ fontSize: 13, color: 'var(--muted)', padding: '8px 0' }}>
+                        暂无活跃会话
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {a.sessions.map((s) => (
+                          <div className="file-row" key={s.endpoint || s.name}>
+                            <div className="file-info">
+                              <div className="file-name" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <span>会话 <code>{s.name}</code></span>
+                                <span className="badge">{s.hardware}</span>
+                                {!s.orphan && (
+                                  <span className={`badge ${s.comfy_running ? 'badge-green' : ''}`}>
+                                    {s.comfy_running ? 'ComfyUI 运行中' : 'ComfyUI 未启动'}
+                                  </span>
+                                )}
+                                {!s.orphan && (
+                                  <span className={`badge ${s.tunnel_connected ? 'badge-green' : s.tunnel_enabled ? 'badge-amber' : ''}`}>
+                                    {s.tunnel_connected ? '转发已连接' : s.tunnel_enabled ? '转发等待回连' : '转发未开启'}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="file-sub">
+                                <span>Endpoint: {s.endpoint}</span>
+                                {!s.orphan && s.proxy_path && <span>路径: <code>{s.proxy_path}</code></span>}
+                              </div>
+                            </div>
+                            <div className="file-actions" style={{ flexWrap: 'wrap' }}>
+                              {!s.orphan && (
+                                s.comfy_running ? (
+                                  <button className="btn btn-sm" onClick={() => onStopComfyUI(a.name, s.name)}>关闭 ComfyUI</button>
+                                ) : (
+                                  <button className="btn btn-sm btn-primary" onClick={() => onStartComfyUI(a.name, s.name)}>开启 ComfyUI</button>
+                                )
+                              )}
+                              {!s.orphan && (
+                                s.tunnel_enabled ? (
+                                  <button className="btn btn-sm" onClick={() => onStopSessionTunnel(a.name, s.name)}>关闭转发</button>
+                                ) : (
+                                  <button className="btn btn-sm" onClick={() => onStartSessionTunnel(a.name, s.name)}>开启转发</button>
+                                )
+                              )}
+                              {!s.orphan && s.tunnel_connected && s.proxy_path && (
+                                <a
+                                  className="btn btn-sm btn-primary"
+                                  href={s.proxy_path}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{ textDecoration: 'none' }}
+                                >
+                                  打开 ComfyUI
+                                </a>
+                              )}
+                              <button className="btn btn-sm btn-danger" onClick={() => onDeleteSession(a.name, s)}>
+                                删除会话
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )
               })}

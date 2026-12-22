@@ -154,8 +154,21 @@ func main() {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
+		for i := range list {
+			for j := range list[i].Sessions {
+				s := &list[i].Sessions[j]
+				if !s.Orphan && s.Name != "?" && s.Name != "" {
+					key := list[i].Name + "/" + s.Name
+					s.ComfyRunning = colab.IsComfyRunning(list[i].Name, s.Name)
+					s.TunnelEnabled = tunnels.IsEnabled(key)
+					s.TunnelConnected = tunnels.IsConnected(key)
+					s.ProxyPath = fmt.Sprintf("/comfyui/%s/%s/", list[i].Name, s.Name)
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"active_account": auth.Config().ActiveAccount,
+			"public_url":     auth.Config().PublicURL,
 			"accounts":       list,
 		})
 	}))
@@ -209,6 +222,100 @@ func main() {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+	}))
+
+	// Per-session management routes
+	mux.HandleFunc("POST /api/accounts/{name}/sessions", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		var req struct {
+			SID string `json:"sid"`
+			GPU string `json:"gpu"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		out, err := colab.StartSession(r.Context(), name, req.SID, req.GPU)
+		if err != nil {
+			msg := strings.TrimSpace(out)
+			if msg == "" {
+				msg = err.Error()
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+	}))
+
+	mux.HandleFunc("DELETE /api/accounts/{name}/sessions/{sid}", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		sid := r.PathValue("sid")
+		target := r.URL.Query().Get("endpoint")
+		if target == "" {
+			target = sid
+		}
+		tunnels.RemoveTunnel(name, sid)
+		out, err := colab.StopSession(r.Context(), name, target)
+		if err != nil {
+			msg := strings.TrimSpace(out)
+			if msg == "" {
+				msg = err.Error()
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+	}))
+
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/comfyui/start", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		sid := r.PathValue("sid")
+		var req struct {
+			Checkpoint string `json:"checkpoint"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		j, err := jobs.StartSessionComfyUI(name, sid, req.Checkpoint)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": j})
+	}))
+
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/comfyui/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		sid := r.PathValue("sid")
+		if err := jobs.StopSessionComfyUI(r.Context(), name, sid); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/tunnel/start", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		sid := r.PathValue("sid")
+		fallbackURL := ""
+		if r.Host != "" {
+			scheme := "http"
+			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+				scheme = "https"
+			}
+			fallbackURL = scheme + "://" + r.Host
+		}
+		rec, err := jobs.StartSessionTunnel(r.Context(), name, sid, fallbackURL)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tunnel": rec})
+	}))
+
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/tunnel/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		sid := r.PathValue("sid")
+		if err := jobs.StopSessionTunnel(r.Context(), name, sid); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
 	mux.HandleFunc("POST /api/accounts/oauth/start", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -17,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -356,6 +354,13 @@ func (tm *TunnelManager) Dial(ctx context.Context, key string) (net.Conn, error)
 	}
 }
 
+func (tm *TunnelManager) IsEnabled(key string) bool {
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+	_, ok := tm.records[key]
+	return ok
+}
+
 func (tm *TunnelManager) IsConnected(key string) bool {
 	tm.mu.RLock()
 	defer tm.mu.RUnlock()
@@ -370,7 +375,7 @@ func (tm *TunnelManager) ProxyTo(w http.ResponseWriter, r *http.Request, acc, si
 		w.WriteHeader(http.StatusBadGateway)
 		fmt.Fprintf(w, `<!doctype html><html><body style="background:#0b0d12;color:#e6ebf5;font-family:sans-serif;padding:40px">
 <h2>ComfyUI 隧道 (%s) 当前未连接</h2>
-<p>可能正在启动中、尚未开启转发，或 Colab 容器已停止。</p>
+<p>可能尚未开启转发、ComfyUI 未启动，或 Colab 会话已停止。</p>
 <p><a href="/" style="color:#818cf8">返回 ColabUI 控制台</a> · <a href="" style="color:#6ee7b7">刷新重试</a></p>
 </body></html>`, key)
 		return
@@ -388,7 +393,6 @@ func (tm *TunnelManager) ProxyTo(w http.ResponseWriter, r *http.Request, acc, si
 	}
 
 	target, _ := url.Parse("http://127.0.0.1:8188")
-	baseHref := fmt.Sprintf("/comfyui/%s/%s/", acc, sid)
 
 	proxy := &httputil.ReverseProxy{
 		Director: func(req *http.Request) {
@@ -406,42 +410,13 @@ func (tm *TunnelManager) ProxyTo(w http.ResponseWriter, r *http.Request, acc, si
 				req.URL.Path = trimmed
 				req.URL.RawPath = ""
 			}
-			// Avoid gzip on HTML so we can cleanly inject <base>
-			if req.URL.Path == "/" || strings.HasSuffix(req.URL.Path, ".html") {
-				req.Header.Del("Accept-Encoding")
-			}
 		},
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				return tm.Dial(ctx, key)
 			},
-			DisableCompression: false,
-			MaxIdleConns:       32,
-			IdleConnTimeout:    60 * time.Second,
-		},
-		ModifyResponse: func(resp *http.Response) error {
-			ct := resp.Header.Get("Content-Type")
-			if strings.Contains(ct, "text/html") && resp.StatusCode == http.StatusOK {
-				body, err := io.ReadAll(resp.Body)
-				_ = resp.Body.Close()
-				if err != nil {
-					return err
-				}
-				tag := []byte(fmt.Sprintf(`<base href="%s">`, baseHref))
-				if idx := bytes.Index(bytes.ToLower(body), []byte("<head>")); idx >= 0 {
-					pos := idx + len("<head>")
-					out := make([]byte, 0, len(body)+len(tag))
-					out = append(out, body[:pos]...)
-					out = append(out, tag...)
-					out = append(out, body[pos:]...)
-					body = out
-				}
-				resp.Body = io.NopCloser(bytes.NewReader(body))
-				resp.ContentLength = int64(len(body))
-				resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
-				resp.Header.Del("Content-Encoding")
-			}
-			return nil
+			MaxIdleConns:    32,
+			IdleConnTimeout: 60 * time.Second,
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
 			http.Error(rw, "ComfyUI 代理错误: "+err.Error(), http.StatusBadGateway)
