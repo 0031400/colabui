@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Configure Master Drive (acc1) OAuth token via CLI and write accounts/acc1/drive_token.json."""
+"""Configure Master Drive OAuth token via CLI and write data/master_drive_token.json."""
 import base64
 import hashlib
 import json
