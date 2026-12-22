@@ -1,0 +1,349 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func main() {
+	baseDir := "/home/lxz/service/colabui"
+	if envDir := os.Getenv("COLABUI_DIR"); envDir != "" {
+		baseDir = envDir
+	}
+
+	auth, initPass, err := NewAuthManager(baseDir)
+	if err != nil {
+		log.Fatalf("init auth: %v", err)
+	}
+	if initPass != "" {
+		fmt.Printf("\n========================================\n")
+		fmt.Printf("ColabUI 首次初始化完成！\n")
+		fmt.Printf("管理员账号: %s\n", auth.Config().Username)
+		fmt.Printf("初始随机密码: %s\n", initPass)
+		fmt.Printf("配置文件: %s/config.json\n", baseDir)
+		fmt.Printf("========================================\n\n")
+	}
+
+	colab := NewColabManager(baseDir)
+	drive := NewDriveManager(baseDir)
+	jobs := NewJobManager(baseDir, colab)
+
+	// Recover Colab runtime state across all accounts immediately on startup
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		accs, err := colab.ListAccounts(ctx, true)
+		if err != nil {
+			log.Printf("[recovery] failed to scan accounts: %v", err)
+			return
+		}
+		for _, a := range accs {
+			log.Printf("[recovery] account=%s has_token=%v balance=%q active_sessions=%d",
+				a.Name, a.HasToken, a.Balance, len(a.Sessions))
+		}
+	}()
+
+	mux := http.NewServeMux()
+
+	// Auth routes
+	mux.HandleFunc("POST /api/auth/login", auth.HandleLogin)
+	mux.HandleFunc("POST /api/auth/logout", auth.HandleLogout)
+	mux.HandleFunc("GET /api/auth/me", auth.HandleMe)
+	mux.HandleFunc("POST /api/auth/password", auth.RequireAuth(auth.HandleChangePassword))
+
+	// Accounts routes
+	mux.HandleFunc("GET /api/accounts", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		force := r.URL.Query().Get("refresh") == "1"
+		list, err := colab.ListAccounts(r.Context(), force)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"active_account": auth.Config().ActiveAccount,
+			"accounts":       list,
+		})
+	}))
+
+	mux.HandleFunc("POST /api/accounts/switch", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Account string `json:"account"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if err := colab.ValidateAccountName(req.Account); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if err := auth.SetActiveAccount(req.Account); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "active_account": req.Account})
+	}))
+
+	mux.HandleFunc("POST /api/accounts/{name}/refresh", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		st := colab.RefreshAccount(r.Context(), name)
+		writeJSON(w, http.StatusOK, st)
+	}))
+
+	mux.HandleFunc("POST /api/accounts/{name}/start", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		var req struct {
+			Session string `json:"session"`
+			GPU     string `json:"gpu"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		out, err := colab.StartSession(r.Context(), name, req.Session, req.GPU)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": strings.TrimSpace(out)})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+	}))
+
+	mux.HandleFunc("POST /api/accounts/{name}/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		out, err := colab.StopAllSessions(r.Context(), name)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+	}))
+
+	mux.HandleFunc("POST /api/accounts/oauth/start", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Account string `json:"account"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		u, err := colab.StartAccountOAuth(strings.TrimSpace(req.Account))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": u})
+	}))
+
+	mux.HandleFunc("POST /api/accounts/oauth/complete", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Account string `json:"account"`
+			Code    string `json:"code"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		st, err := colab.CompleteAccountOAuth(r.Context(), strings.TrimSpace(req.Account), req.Code)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st})
+	}))
+
+	// Drive routes
+	mux.HandleFunc("GET /api/drive/quota", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := drive.Quota(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("GET /api/drive/models", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := drive.Models(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("POST /api/drive/models/{id}/rename", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		raw, err := drive.RenameFile(r.Context(), id, req.Name)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("POST /api/drive/models/{id}/move", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var req struct {
+			Category string `json:"category"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		raw, err := drive.MoveModel(r.Context(), id, req.Category)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("DELETE /api/drive/models/{id}", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		raw, err := drive.DeleteFile(r.Context(), id)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("GET /api/drive/outputs", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := drive.Outputs(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("GET /api/drive/file/{id}", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		p, err := drive.CachedFile(r.Context(), id)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		http.ServeFile(w, r, p)
+	}))
+
+	mux.HandleFunc("POST /api/drive/download", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req DownloadModelRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if req.Account == "" {
+			req.Account = auth.Config().ActiveAccount
+		}
+		j, err := jobs.StartDownloadModel(req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, j)
+	}))
+
+	// Jobs routes
+	mux.HandleFunc("GET /api/jobs", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, jobs.List())
+	}))
+
+	mux.HandleFunc("GET /api/jobs/{id}", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		j := jobs.Get(r.PathValue("id"))
+		if j == nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+			return
+		}
+		writeJSON(w, http.StatusOK, j)
+	}))
+
+	mux.HandleFunc("POST /api/jobs/generate", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req GenerateRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		if req.Account == "" {
+			req.Account = auth.Config().ActiveAccount
+		}
+		j, err := jobs.StartGenerate(req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, j)
+	}))
+
+	// Static React SPA from web/dist
+	distDir := filepath.Join(baseDir, "web", "dist")
+	fileServer := http.FileServer(http.Dir(distDir))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "API 路径不存在"})
+			return
+		}
+		clean := filepath.Clean(r.URL.Path)
+		target := filepath.Join(distDir, clean)
+		if st, err := os.Stat(target); err == nil && !st.IsDir() {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		http.ServeFile(w, r, filepath.Join(distDir, "index.html"))
+	})
+
+	srv := &http.Server{
+		Addr:    auth.Config().Listen,
+		Handler: securityHeaders(mux),
+	}
+
+	// Graceful shutdown on SIGINT/SIGTERM without killing live Colab runtimes
+	stopCh := make(chan os.Signal, 1)
+	signal.Notify(stopCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		sig := <-stopCh
+		log.Printf("Received %v, gracefully shutting down HTTP server (Colab runtimes preserved)...", sig)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}()
+
+	log.Printf("ColabUI server listening on http://%s", srv.Addr)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatalf("server error: %v", err)
+	}
+	log.Printf("ColabUI server exited cleanly.")
+}

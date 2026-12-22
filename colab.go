@@ -1,0 +1,346 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type ColabSession struct {
+	Name     string `json:"name"`
+	Endpoint string `json:"endpoint"`
+	Hardware string `json:"hardware"`
+	Shape    string `json:"shape"`
+	Variant  string `json:"variant"`
+	Orphan   bool   `json:"orphan"`
+}
+
+type AccountStatus struct {
+	Name              string         `json:"name"`
+	HasToken          bool           `json:"has_token"`
+	Balance           string         `json:"balance"`
+	UsageRate         string         `json:"usage_rate"`
+	ActiveAssignments int            `json:"active_assignments"`
+	Sessions          []ColabSession `json:"sessions"`
+	Error             string         `json:"error,omitempty"`
+	UpdatedAt         string         `json:"updated_at"`
+}
+
+type pendingOAuth struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	doneCh chan error
+	outBuf *bytes.Buffer
+	mu     sync.Mutex
+}
+
+type ColabManager struct {
+	baseDir string
+	mu      sync.RWMutex
+	cache   map[string]AccountStatus
+
+	oauthMu sync.Mutex
+	pending map[string]*pendingOAuth
+}
+
+var (
+	validAccNameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,32}$`)
+	sessionLineRe  = regexp.MustCompile(`^\[([^\]]+)\]\s+(\S+)\s+\|\s+Hardware:\s+([^|]+)\|\s+Shape:\s+([^|]+)\|\s+Variant:\s+(\S+)`)
+	oauthURLRe     = regexp.MustCompile(`https://accounts\.google\.com/o/oauth2/[^\s]+`)
+)
+
+func NewColabManager(baseDir string) *ColabManager {
+	return &ColabManager{
+		baseDir: baseDir,
+		cache:   make(map[string]AccountStatus),
+		pending: make(map[string]*pendingOAuth),
+	}
+}
+
+func (c *ColabManager) ValidateAccountName(name string) error {
+	if !validAccNameRe.MatchString(name) {
+		return errors.New("账号别名仅允许字母、数字、下划线和短横线（1-32位）")
+	}
+	return nil
+}
+
+func (c *ColabManager) ListAccountNames() ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(c.baseDir, "accounts"))
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") && !strings.HasPrefix(e.Name(), "_") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func (c *ColabManager) hasKeyringToken(acc string) bool {
+	p := filepath.Join(c.baseDir, "accounts", acc, ".local", "share", "python_keyring", "keyring_pass.cfg")
+	st, err := os.Stat(p)
+	return err == nil && st.Size() > 20
+}
+
+func (c *ColabManager) RunColab(ctx context.Context, acc string, args ...string) (string, error) {
+	if err := c.ValidateAccountName(acc); err != nil {
+		return "", err
+	}
+	cmdArgs := append([]string{acc}, args...)
+	cmd := exec.CommandContext(ctx, filepath.Join(c.baseDir, "colab_acc.sh"), cmdArgs...)
+	cmd.Dir = c.baseDir
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func parseSessions(out string) []ColabSession {
+	var list []ColabSession
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		m := sessionLineRe.FindStringSubmatch(line)
+		if m != nil {
+			list = append(list, ColabSession{
+				Name:     strings.TrimSpace(m[1]),
+				Endpoint: strings.TrimSpace(m[2]),
+				Hardware: strings.TrimSpace(m[3]),
+				Shape:    strings.TrimSpace(m[4]),
+				Variant:  strings.TrimSpace(m[5]),
+				Orphan:   strings.TrimSpace(m[1]) == "?",
+			})
+		}
+	}
+	return list
+}
+
+func (c *ColabManager) RefreshAccount(ctx context.Context, acc string) AccountStatus {
+	st := AccountStatus{
+		Name:      acc,
+		HasToken:  c.hasKeyringToken(acc),
+		UpdatedAt: time.Now().Format(time.RFC3339),
+		Sessions:  []ColabSession{},
+	}
+	if !st.HasToken {
+		st.Error = "尚未完成 OAuth 登录"
+		c.mu.Lock()
+		c.cache[acc] = st
+		c.mu.Unlock()
+		return st
+	}
+
+	uCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	uOut, uErr := c.RunColab(uCtx, acc, "usage")
+	if uErr != nil {
+		st.Error = strings.TrimSpace(uOut)
+	} else {
+		for _, line := range strings.Split(uOut, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "Current balance:") {
+				st.Balance = strings.TrimSpace(strings.TrimPrefix(line, "Current balance:"))
+			} else if strings.HasPrefix(line, "Usage rate:") {
+				st.UsageRate = strings.TrimSpace(strings.TrimPrefix(line, "Usage rate:"))
+			} else if strings.HasPrefix(line, "Active assignments:") {
+				fmt.Sscanf(strings.TrimSpace(strings.TrimPrefix(line, "Active assignments:")), "%d", &st.ActiveAssignments)
+			}
+		}
+	}
+
+	sCtx, sCancel := context.WithTimeout(ctx, 20*time.Second)
+	defer sCancel()
+	if sOut, err := c.RunColab(sCtx, acc, "sessions"); err == nil {
+		st.Sessions = parseSessions(sOut)
+	}
+
+	c.mu.Lock()
+	c.cache[acc] = st
+	c.mu.Unlock()
+	return st
+}
+
+func (c *ColabManager) ListAccounts(ctx context.Context, forceRefresh bool) ([]AccountStatus, error) {
+	names, err := c.ListAccountNames()
+	if err != nil {
+		return nil, err
+	}
+	res := make([]AccountStatus, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		c.mu.RLock()
+		cached, ok := c.cache[name]
+		c.mu.RUnlock()
+		if ok && !forceRefresh {
+			res[i] = cached
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, acc string) {
+			defer wg.Done()
+			res[idx] = c.RefreshAccount(ctx, acc)
+		}(i, name)
+	}
+	wg.Wait()
+	return res, nil
+}
+
+func (c *ColabManager) StartSession(ctx context.Context, acc, sessionName, gpu string) (string, error) {
+	if sessionName == "" {
+		sessionName = "studio"
+	}
+	args := []string{"new", "-s", sessionName}
+	gpu = strings.ToUpper(strings.TrimSpace(gpu))
+	if gpu != "" && gpu != "CPU" {
+		args = append(args, "--gpu", gpu)
+	}
+	out, err := c.RunColab(ctx, acc, args...)
+	c.RefreshAccount(ctx, acc)
+	return out, err
+}
+
+func (c *ColabManager) StopAllSessions(ctx context.Context, acc string) (string, error) {
+	var logs []string
+	out, _ := c.RunColab(ctx, acc, "stop", "--all")
+	logs = append(logs, strings.TrimSpace(out))
+
+	// Also stop any remaining orphan [?] sessions by endpoint
+	if sOut, err := c.RunColab(ctx, acc, "sessions"); err == nil {
+		for _, s := range parseSessions(sOut) {
+			target := s.Name
+			if s.Orphan || target == "?" {
+				target = s.Endpoint
+			}
+			o, _ := c.RunColab(ctx, acc, "stop", "-s", target)
+			logs = append(logs, strings.TrimSpace(o))
+		}
+	}
+	c.RefreshAccount(ctx, acc)
+	return strings.Join(logs, "\n"), nil
+}
+
+// StartAccountOAuth starts interactive OAuth login for a new/existing account and returns the Google URL.
+func (c *ColabManager) StartAccountOAuth(acc string) (string, error) {
+	if err := c.ValidateAccountName(acc); err != nil {
+		return "", err
+	}
+	c.oauthMu.Lock()
+	if old, ok := c.pending[acc]; ok {
+		_ = old.cmd.Process.Kill()
+		delete(c.pending, acc)
+	}
+	c.oauthMu.Unlock()
+
+	// Clear any stale token first
+	_, _ = c.RunColab(context.Background(), acc, "logout")
+
+	cmd := exec.Command(filepath.Join(c.baseDir, "colab_acc.sh"), acc, "usage")
+	cmd.Dir = c.baseDir
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return "", err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	cmd.Stderr = cmd.Stdout
+
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+
+	p := &pendingOAuth{
+		cmd:    cmd,
+		stdin:  stdin,
+		doneCh: make(chan error, 1),
+		outBuf: &bytes.Buffer{},
+	}
+
+	urlCh := make(chan string, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			line := scanner.Text()
+			p.mu.Lock()
+			p.outBuf.WriteString(line + "\n")
+			p.mu.Unlock()
+			if m := oauthURLRe.FindString(line); m != "" {
+				select {
+				case urlCh <- m:
+				default:
+				}
+			}
+		}
+		p.doneCh <- cmd.Wait()
+	}()
+
+	select {
+	case u := <-urlCh:
+		c.oauthMu.Lock()
+		c.pending[acc] = p
+		c.oauthMu.Unlock()
+		// Auto-expire after 5 min
+		go func() {
+			time.Sleep(5 * time.Minute)
+			c.oauthMu.Lock()
+			if cur, ok := c.pending[acc]; ok && cur == p {
+				_ = p.cmd.Process.Kill()
+				delete(c.pending, acc)
+			}
+			c.oauthMu.Unlock()
+		}()
+		return u, nil
+	case err := <-p.doneCh:
+		p.mu.Lock()
+		out := p.outBuf.String()
+		p.mu.Unlock()
+		return "", fmt.Errorf("未获取到授权链接 (%v): %s", err, out)
+	case <-time.After(20 * time.Second):
+		_ = cmd.Process.Kill()
+		return "", errors.New("等待 OAuth 链接超时")
+	}
+}
+
+func (c *ColabManager) CompleteAccountOAuth(ctx context.Context, acc, code string) (AccountStatus, error) {
+	c.oauthMu.Lock()
+	p, ok := c.pending[acc]
+	if ok {
+		delete(c.pending, acc)
+	}
+	c.oauthMu.Unlock()
+	if !ok {
+		return AccountStatus{}, errors.New("没有进行中的授权流程，请先点击获取授权链接")
+	}
+
+	_, err := io.WriteString(p.stdin, strings.TrimSpace(code)+"\n")
+	if err != nil {
+		return AccountStatus{}, err
+	}
+	_ = p.stdin.Close()
+
+	select {
+	case err := <-p.doneCh:
+		p.mu.Lock()
+		out := p.outBuf.String()
+		p.mu.Unlock()
+		if err != nil {
+			return AccountStatus{}, fmt.Errorf("授权失败: %s", strings.TrimSpace(out))
+		}
+		return c.RefreshAccount(ctx, acc), nil
+	case <-time.After(25 * time.Second):
+		_ = p.cmd.Process.Kill()
+		return AccountStatus{}, errors.New("授权校验超时")
+	}
+}

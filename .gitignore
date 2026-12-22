@@ -1,0 +1,29 @@
+# Sensitive credentials, tokens, and runtime state
+accounts/
+config.json
+rclone.conf
+jobs.json
+state.json
+*.token.json
+*client_secret*.json
+*.pem
+*.key
+*.cookies
+.env
+.env.*
+
+# Logs, PIDs, caches, and build outputs
+server.log
+*.log
+colabui.pid
+colabui
+cache/
+
+# Python virtualenvs & bytecode
+.venv/
+__pycache__/
+*.py[cod]
+
+# Node / Vite
+web/node_modules/
+web/dist/
