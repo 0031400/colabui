@@ -201,6 +201,7 @@ func main() {
 	mux.HandleFunc("GET /api/auth/me", auth.HandleMe)
 	mux.HandleFunc("GET /auth/google/login", googleAuth.HandleLogin)
 	mux.HandleFunc("GET /auth/google/bind-drive", googleAuth.HandleBindDrive)
+	mux.HandleFunc("GET /auth/google/bind-master-drive", googleAuth.HandleBindMasterDrive)
 	mux.HandleFunc("GET /auth/google/callback", googleAuth.HandleCallback)
 	mux.HandleFunc("POST /api/auth/delete-account", googleAuth.HandleDeleteAccount)
 	mux.HandleFunc("GET /api/user/accounts", userAccounts.HandleList)

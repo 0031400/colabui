@@ -12,6 +12,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -166,6 +168,63 @@ func (g *GoogleAuthHandler) HandleBindDrive(w http.ResponseWriter, r *http.Reque
 	http.Redirect(w, r, colabOAuthAuthURL+"?"+q.Encode(), http.StatusFound)
 }
 
+// HandleBindMasterDrive re-authorizes acc1's Master Drive warehouse (admin only) using the active GCP OAuth client.
+func (g *GoogleAuthHandler) HandleBindMasterDrive(w http.ResponseWriter, r *http.Request) {
+	if !g.isConfigured() {
+		writeAuthErrorHTML(w, http.StatusServiceUnavailable, "Google OAuth 尚未配置", "请联系管理员完成配置。")
+		return
+	}
+	if _, ok := g.auth.CurrentUser(r); !ok {
+		http.Redirect(w, r, "/console", http.StatusFound)
+		return
+	}
+	if u, isGoogle := g.auth.CurrentGoogleUser(r); isGoogle && u.Role != "admin" {
+		writeAuthErrorHTML(w, http.StatusForbidden, "仅管理员可操作", "只有管理员可以重新授权公共主仓 Google Drive。")
+		return
+	}
+
+	state := randomURLSafe(24)
+	verifier := randomURLSafe(48)
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	g.mu.Lock()
+	now := time.Now()
+	for k, v := range g.states {
+		if now.Sub(v.createdAt) > 15*time.Minute {
+			delete(g.states, k)
+		}
+	}
+	g.states[state] = &pendingGoogleLogin{
+		mode:      "bind_master_drive",
+		verifier:  verifier,
+		createdAt: now,
+	}
+	g.mu.Unlock()
+
+	cfg := g.auth.Config()
+	q := url.Values{}
+	q.Set("response_type", "code")
+	q.Set("client_id", strings.TrimSpace(cfg.GoogleClientID))
+	q.Set("redirect_uri", g.redirectURI())
+	q.Set("scope", "openid email https://www.googleapis.com/auth/drive")
+	q.Set("state", state)
+	q.Set("code_challenge", challenge)
+	q.Set("code_challenge_method", "S256")
+	q.Set("access_type", "offline")
+	q.Set("prompt", "consent select_account")
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     "colabui_oauth_state",
+		Value:    state,
+		Path:     "/auth/google",
+		MaxAge:   900,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	http.Redirect(w, r, colabOAuthAuthURL+"?"+q.Encode(), http.StatusFound)
+}
+
 func (g *GoogleAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	if !g.isConfigured() {
 		writeAuthErrorHTML(w, http.StatusServiceUnavailable, "Google 登录尚未配置", "请联系管理员完成 OAuth 配置。")
@@ -259,6 +318,42 @@ func (g *GoogleAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Reques
 	}
 	if err := json.NewDecoder(uResp.Body).Decode(&profile); err != nil || profile.Sub == "" || profile.Email == "" {
 		writeAuthErrorHTML(w, http.StatusBadGateway, "解析 Google 用户信息失败", "未能获取账号唯一标识 (sub) 或邮箱。")
+		return
+	}
+
+	// Mode 3: Admin re-authorization of Master Drive (acc1/drive_token.json)
+	if pend.mode == "bind_master_drive" {
+		if _, ok := g.auth.CurrentUser(r); !ok {
+			writeAuthErrorHTML(w, http.StatusUnauthorized, "登录态已过期", "请重新登录后再授权主仓 Drive。")
+			return
+		}
+		if u, isGoogle := g.auth.CurrentGoogleUser(r); isGoogle && u.Role != "admin" {
+			writeAuthErrorHTML(w, http.StatusForbidden, "仅管理员可操作", "无权修改主仓 Drive 凭据。")
+			return
+		}
+		if tokResp.RefreshToken == "" {
+			writeAuthErrorHTML(w, http.StatusBadRequest, "未获取到 Refresh Token", "请确保勾选授权并允许离线访问。")
+			return
+		}
+		exp := time.Now().UTC().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
+		pyCreds := map[string]any{
+			"token":         tokResp.AccessToken,
+			"refresh_token": tokResp.RefreshToken,
+			"token_uri":     colabOAuthTokenURL,
+			"client_id":     strings.TrimSpace(cfg.GoogleClientID),
+			"client_secret": strings.TrimSpace(cfg.GoogleClientSecret),
+			"scopes":        []string{"https://www.googleapis.com/auth/drive"},
+			"expiry":        exp.Format("2006-01-02T15:04:05Z"),
+		}
+		b, _ := json.MarshalIndent(pyCreds, "", "  ")
+		tokenPath := filepath.Join(filepath.Dir(g.auth.cfgPath), "accounts", "acc1", "drive_token.json")
+		_ = os.MkdirAll(filepath.Dir(tokenPath), 0o700)
+		if err := os.WriteFile(tokenPath, b, 0o600); err != nil {
+			writeAuthErrorHTML(w, http.StatusInternalServerError, "写入主仓凭据失败", err.Error())
+			return
+		}
+		log.Printf("[auth] admin refreshed Master Drive token (acc1/drive_token.json) for %s", profile.Email)
+		http.Redirect(w, r, "/console?tab=models&master_drive=ok", http.StatusFound)
 		return
 	}
 
