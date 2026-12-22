@@ -13,7 +13,7 @@ from pathlib import Path
 
 BASE_DIR = Path("/home/lxz/service/colabui")
 CONFIG_FILE = BASE_DIR / "config.json"
-TOKEN_FILE = BASE_DIR / "accounts" / "acc1" / "drive_token.json"
+TOKEN_FILE = BASE_DIR / "data" / "master_drive_token.json"
 STATE_FILE = Path("/tmp/drive_oauth_state.json")
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 AUTH_URL = "https://accounts.google.com/o/oauth2/auth"

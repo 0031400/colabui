@@ -9,7 +9,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
 
 BASE_DIR = Path("/home/lxz/service/colabui")
-TOKEN_FILE = BASE_DIR / "accounts" / "acc1" / "drive_token.json"
+TOKEN_FILE = BASE_DIR / "data" / "master_drive_token.json"
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 FOLDER_MIME = "application/vnd.google-apps.folder"
 

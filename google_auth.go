@@ -346,13 +346,13 @@ func (g *GoogleAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Reques
 			"expiry":        exp.Format("2006-01-02T15:04:05Z"),
 		}
 		b, _ := json.MarshalIndent(pyCreds, "", "  ")
-		tokenPath := filepath.Join(filepath.Dir(g.auth.cfgPath), "accounts", "acc1", "drive_token.json")
+		tokenPath := filepath.Join(filepath.Dir(g.auth.cfgPath), "data", "master_drive_token.json")
 		_ = os.MkdirAll(filepath.Dir(tokenPath), 0o700)
 		if err := os.WriteFile(tokenPath, b, 0o600); err != nil {
 			writeAuthErrorHTML(w, http.StatusInternalServerError, "写入主仓凭据失败", err.Error())
 			return
 		}
-		log.Printf("[auth] admin refreshed Master Drive token (acc1/drive_token.json) for %s", profile.Email)
+		log.Printf("[auth] admin refreshed Master Drive token (data/master_drive_token.json) for %s", profile.Email)
 		http.Redirect(w, r, "/console?tab=models&master_drive=ok", http.StatusFound)
 		return
 	}
