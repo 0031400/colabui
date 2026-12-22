@@ -260,7 +260,7 @@ export default function SyncTab({
             loadSessionModels(e.target.value)
           }}
         >
-          {onlineSessions.length === 0 && <option value="">暂无在线会话 (请先在账号列表创建)</option>}
+          {onlineSessions.length === 0 && <option value="">暂无在线会话</option>}
           {onlineSessions.map((o) => (
             <option key={o.key} value={o.key}>{o.label}</option>
           ))}
@@ -386,7 +386,7 @@ export default function SyncTab({
                   loadSessionModels(e.target.value)
                 }}
               >
-                {onlineSessions.length === 0 && <option value="">暂无在线会话 (请先在账号列表创建)</option>}
+                {onlineSessions.length === 0 && <option value="">暂无在线会话</option>}
                 {onlineSessions.map((o) => (
                   <option key={o.key} value={o.key}>{o.label}</option>
                 ))}
@@ -414,7 +414,7 @@ export default function SyncTab({
 
           {!syncSessionKey ? (
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '20px 0', textAlign: 'center' }}>
-              请先在「账号列表」中创建会话并等待 Go Agent 上线。
+              未选择在线会话
             </div>
           ) : sessionModelsLoading ? (
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '20px 0', textAlign: 'center' }}>
@@ -422,7 +422,7 @@ export default function SyncTab({
             </div>
           ) : rightModels.length === 0 ? (
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '20px 0', textAlign: 'center' }}>
-              当前会话 /content/ComfyUI/models/ 下暂无模型，可在左侧点击「同步 →」。
+              暂无模型
             </div>
           ) : (
             rightModels.map((m) => {
@@ -555,7 +555,7 @@ export default function SyncTab({
       <div className="grid-2">
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
-            <h2 style={{ margin: 0 }}>主盘工作流仓 (AI_Studio/workflows)</h2>
+            <h2 style={{ margin: 0 }}>主盘工作流</h2>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 className="btn btn-sm btn-primary"
@@ -577,7 +577,7 @@ export default function SyncTab({
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>正在读取主盘工作流...</div>
           ) : driveWorkflows.length === 0 ? (
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>
-              主盘 AI_Studio/workflows/ 暂无工作流 JSON
+              暂无工作流
             </div>
           ) : (
             driveWorkflows.map((f) => {
@@ -610,7 +610,7 @@ export default function SyncTab({
 
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
-            <h2 style={{ margin: 0 }}>会话工作流 (user/default/workflows)</h2>
+            <h2 style={{ margin: 0 }}>会话工作流</h2>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 className="btn btn-sm btn-primary"
@@ -631,13 +631,13 @@ export default function SyncTab({
 
           {!syncSessionKey ? (
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>
-              请先在上方选择在线会话
+              未选择在线会话
             </div>
           ) : sessionWfLoading ? (
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>正在读取会话工作流...</div>
           ) : sessionWorkflows.length === 0 ? (
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>
-              当前会话暂无本地工作流，可从左侧「拉取 →」或在 ComfyUI 内保存。
+              暂无工作流
             </div>
           ) : (
             sessionWorkflows.map((f) => {
@@ -674,7 +674,7 @@ export default function SyncTab({
       <div className="grid-2">
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
-            <h2 style={{ margin: 0 }}>主盘插件仓 (AI_Studio/custom_nodes)</h2>
+            <h2 style={{ margin: 0 }}>主盘插件</h2>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flex: '0 0 auto', flexWrap: 'wrap' }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--muted)', cursor: 'pointer' }}>
                 <input
@@ -705,7 +705,7 @@ export default function SyncTab({
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>正在读取主盘插件 zip...</div>
           ) : drivePlugins.length === 0 ? (
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>
-              主盘 AI_Studio/custom_nodes/ 暂无插件 zip
+              暂无插件
             </div>
           ) : (
             drivePlugins.map((f) => {
@@ -739,7 +739,7 @@ export default function SyncTab({
 
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
-            <h2 style={{ margin: 0 }}>会话插件 (custom_nodes/)</h2>
+            <h2 style={{ margin: 0 }}>会话插件</h2>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 className="btn btn-sm btn-primary"
@@ -760,13 +760,13 @@ export default function SyncTab({
 
           {!syncSessionKey ? (
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>
-              请先在上方选择在线会话
+              未选择在线会话
             </div>
           ) : sessionPlLoading ? (
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>正在读取会话插件目录...</div>
           ) : sessionPlugins.length === 0 ? (
             <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>
-              当前会话 custom_nodes/ 暂无第三方插件，可从左侧「拉取并解压 →」。
+              暂无插件
             </div>
           ) : (
             sessionPlugins.map((p) => {

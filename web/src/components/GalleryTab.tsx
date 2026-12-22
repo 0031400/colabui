@@ -6,9 +6,7 @@ export default function GalleryTab({ auth, outputs, refreshOutputsOnly, onSelect
   return (
     <div>
       <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16 }}>
-        <h2 style={{ margin: 0 }}>
-          {isGoogle ? '个人成品图库（同步至个人 Google Drive）' : 'AI_Studio 成品图库（统一归档在 acc1 主仓）'}
-        </h2>
+        <h2 style={{ margin: 0 }}>成品图库</h2>
         <button
           className="btn btn-sm"
           style={{ flex: '0 0 auto' }}
@@ -20,9 +18,7 @@ export default function GalleryTab({ auth, outputs, refreshOutputsOnly, onSelect
       </div>
       {outputs.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', padding: '32px 20px', color: 'var(--muted)' }}>
-          <div style={{ marginBottom: 10 }}>
-            {isGoogle ? '暂无个人成品图片。请先在「个人设置」中绑定 Google Drive 并设置输出目录。' : '暂无成品图片。'}
-          </div>
+          <div style={{ marginBottom: 10 }}>暂无图片</div>
           {isGoogle && onGoSettings && (
             <button className="btn btn-sm btn-primary" onClick={onGoSettings}>
               前往个人设置

@@ -60,10 +60,10 @@ const SECTION_TITLE: Record<WhisperSection, string> = {
 }
 
 const PRESET_MODELS = [
-  { name: 'large-v3-turbo', desc: '首选通用模型，速度极快、中英术语准确，T4 仅占 ~2.5 GB 显存' },
-  { name: 'large-v3', desc: '最高多语言精度与标点稳定度，适合长教学视频精转' },
-  { name: 'medium', desc: '轻量均衡模型，资源占用更低' },
-  { name: 'small', desc: '极速转写模型，适合快速草稿' },
+  { name: 'large-v3-turbo' },
+  { name: 'large-v3' },
+  { name: 'medium' },
+  { name: 'small' },
 ]
 
 function fmtDur(sec?: number): string {
@@ -414,12 +414,7 @@ export default function WhisperTab({
       {section === 'create' && (
         <div className="card">
           <div className="flex-between" style={{ marginBottom: 16 }}>
-            <div>
-              <h3 style={{ margin: 0 }}>新建转写任务</h3>
-              <div className="hint" style={{ marginTop: 4 }}>
-                支持粘贴 B 站链接（Colab 端 <code>yt-dlp</code> 直接下载音频）或上传本地音视频，结果自动保存到服务器。
-              </div>
-            </div>
+            <h3 style={{ margin: 0 }}>新建转写任务</h3>
             <div className="seg-group">
               <button
                 type="button"
@@ -444,14 +439,11 @@ export default function WhisperTab({
                 <label>视频链接</label>
                 <input
                   type="url"
-                  placeholder="粘贴 B 站视频链接，例如 https://www.bilibili.com/video/BV..."
+                  placeholder="https://www.bilibili.com/video/BV..."
                   value={videoUrl}
                   onChange={(e) => setVideoUrl(e.target.value)}
                   required
                 />
-                <div className="hint" style={{ marginTop: 6 }}>
-                  推荐方式：直接由 Colab 拉取音轨，绕过公网代理 100 MB 上传限制。
-                </div>
               </div>
             ) : (
               <div className="whisper-field" style={{ marginBottom: 14 }}>
@@ -463,9 +455,11 @@ export default function WhisperTab({
                   onChange={(e) => setFile(e.target.files?.[0] || null)}
                   required
                 />
-                <div className="hint" style={{ marginTop: 6 }}>
-                  {file ? `已选：${file.name}（${fmtBytes(file.size)}）` : '支持常见音视频格式；大视频建议优先传音频或使用 B 站链接。'}
-                </div>
+                {file && (
+                  <div className="hint" style={{ marginTop: 6 }}>
+                    {file.name}（{fmtBytes(file.size)}）
+                  </div>
+                )}
               </div>
             )}
 
@@ -484,8 +478,8 @@ export default function WhisperTab({
               <div className="whisper-field">
                 <label>计算精度</label>
                 <select value={computeType} onChange={(e) => setComputeType(e.target.value)}>
-                  <option value="float16">float16（T4 推荐）</option>
-                  <option value="int8_float16">int8_float16（省显存）</option>
+                  <option value="float16">float16</option>
+                  <option value="int8_float16">int8_float16</option>
                   <option value="int8">int8</option>
                 </select>
               </div>
@@ -501,9 +495,9 @@ export default function WhisperTab({
             </div>
 
             <div className="whisper-field" style={{ marginBottom: 14 }}>
-              <label>初始提示词（可选）</label>
+              <label>初始提示词</label>
               <input
-                placeholder="例如课程专有名词、中英术语提示"
+                placeholder="可选"
                 value={initialPrompt}
                 onChange={(e) => setInitialPrompt(e.target.value)}
               />
@@ -512,7 +506,7 @@ export default function WhisperTab({
             <div className="flex-between">
               <label className="whisper-check">
                 <input type="checkbox" checked={vadFilter} onChange={(e) => setVadFilter(e.target.checked)} />
-                <span>VAD 过滤静音片段（减少空白段幻觉）</span>
+                <span>VAD 静音过滤</span>
               </label>
               <button className="btn btn-primary" type="submit" disabled={submitting || !selectedKey}>
                 {submitting ? '提交中...' : '开始转写'}
@@ -538,7 +532,7 @@ export default function WhisperTab({
               </div>
             </div>
             {tasks.length === 0 ? (
-              <div className="hint">暂无任务，可前往左侧「新建任务」发起。</div>
+              <div className="hint">暂无任务</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {tasks.map((t) => (
@@ -613,7 +607,7 @@ export default function WhisperTab({
               <span className="hint">{transcripts.length} 条</span>
             </div>
             {transcripts.length === 0 ? (
-              <div className="hint">暂无转写结果，完成后会自动保存到服务器并显示在这里。</div>
+              <div className="hint">暂无结果</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {transcripts.map((item) => (
@@ -722,9 +716,6 @@ export default function WhisperTab({
                           {cached ? '导入到会话' : '下载并导入'}
                         </button>
                       </div>
-                      <div className="session-meta">
-                        <span>{m.desc}</span>
-                      </div>
                     </div>
                   )
                 })}
@@ -733,7 +724,7 @@ export default function WhisperTab({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {userWhisperModels.length === 0 ? (
                   <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>
-                    个人 Drive 暂无 Whisper 模型，请先在「Drive 模型仓」中导入或下载。
+                    暂无模型
                   </div>
                 ) : (
                   userWhisperModels.map((m: any) => {

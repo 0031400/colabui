@@ -217,24 +217,13 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
             )}
           </div>
         </div>
-
-        {!isGoogle && (
-          <div style={{ marginTop: 12, fontSize: 13, color: 'var(--muted)' }}>
-            当前通过本地管理员密码登录。退出后点击「使用 Google 账号登录」，即可体验多小号独占绑定与个人 Google Drive 存储路径配置。
-          </div>
-        )}
       </div>
 
       {/* 2. Bound Google Accounts (Primary + Sub-accounts) */}
       {isGoogle && (
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
-            <div>
-              <h3 style={{ margin: 0 }}>关联的 Google 账号（主号与小号）</h3>
-              <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 4 }}>
-                已被绑定为小号的 Google 账号不可独立登录本网站；解绑移除后即撤销授权并恢复独立登录。
-              </div>
-            </div>
+            <h3 style={{ margin: 0 }}>关联的 Google 账号</h3>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <button className="btn btn-sm btn-primary" onClick={() => startColabBind('auto')}>
                 + 绑定 Colab 算力
@@ -304,14 +293,11 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
       {/* 3. Personal Data Storage Settings */}
       {isGoogle && (
         <div className="card">
-          <h3 style={{ marginTop: 0, marginBottom: 4 }}>个人数据存储设置</h3>
-          <p style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 0, marginBottom: 14 }}>
-            你的个人模型库（models）、成品输出（outputs）、自定义工作流（workflows）与转写文本（transcripts）将同步到下面指定的账号与根目录路径。
-          </p>
+          <h3 style={{ marginTop: 0, marginBottom: 14 }}>个人数据存储设置</h3>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
             <div>
-              <label style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>个人存储账号（需先授权 Drive）</label>
+              <label style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>存储账号</label>
               <select
                 value={storage.storage_account_id ?? ''}
                 onChange={(e) => setStorage({ ...storage, storage_account_id: e.target.value ? Number(e.target.value) : null })}
@@ -353,20 +339,16 @@ export default function SettingsTab({ auth, onLogout }: { auth: any; onLogout: (
       {colabModal && (
         <div className="modal-backdrop" onClick={() => !colabBusy && setColabModal(false)}>
           <div className="modal" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>绑定 Colab 算力账号（最小权限）</h3>
-            <p style={{ fontSize: 13, color: 'var(--muted)', marginTop: 0 }}>
-              仅申请 <code>openid</code> + <code>userinfo.email</code> + <code>colaboratory</code>，不包含 Drive 或 GCP 权限。
-            </p>
+            <h3 style={{ marginTop: 0 }}>绑定 Colab 算力账号</h3>
             {colabUrl && (
               <div style={{ marginBottom: 12 }}>
-                <div style={{ fontSize: 12.5, marginBottom: 4 }}>第 1 步：打开授权链接并选择要绑定的 Google 账号</div>
                 <a href={colabUrl} target="_blank" rel="noreferrer" className="btn btn-sm btn-primary" style={{ textDecoration: 'none' }}>
                   打开 Google 授权页
                 </a>
               </div>
             )}
             <div style={{ marginBottom: 12 }}>
-              <label style={{ display: 'block', fontSize: 12.5, marginBottom: 4 }}>第 2 步：粘贴页面显示的授权码</label>
+              <label style={{ display: 'block', fontSize: 12.5, marginBottom: 4 }}>授权码</label>
               <input
                 value={colabCode}
                 onChange={(e) => setColabCode(e.target.value)}

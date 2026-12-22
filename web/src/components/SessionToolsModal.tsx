@@ -474,9 +474,8 @@ export default function SessionToolsModal({ session, onClose }) {
             <div className="flex-between">
               <div className="toolbar" style={{ fontSize: 12, color: 'var(--muted)' }}>
                 <span className={`badge ${ptyStatus === 'connected' ? 'badge-green' : ptyStatus === 'connecting' ? 'badge-amber' : ''}`}>
-                  {ptyStatus === 'connected' ? '交互式 PTY 已连接' : ptyStatus === 'connecting' ? '连接中...' : '已断开'}
+                  {ptyStatus === 'connected' ? '已连接' : ptyStatus === 'connecting' ? '连接中...' : '已断开'}
                 </span>
-                <span>支持 vim / top / htop / Ctrl+C / Tab 补全 / 方向键</span>
               </div>
               <button className="btn btn-sm" onClick={() => setPtyNonce((n) => n + 1)}>
                 重新连接
@@ -512,7 +511,7 @@ export default function SessionToolsModal({ session, onClose }) {
                 value={fsPath}
                 onChange={(e) => setFsPath(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') loadDir(fsPath) }}
-                style={{ flex: 1, minWidth: 180, height: 29, fontFamily: 'monospace', fontSize: 12.5, padding: '0 10px', borderRadius: 8 }}
+                style={{ flex: 1, minWidth: 0, height: 29, fontFamily: 'monospace', fontSize: 12.5, padding: '0 10px', borderRadius: 8 }}
               />
               <button className="btn btn-sm" disabled={fsLoading} onClick={() => loadDir(fsPath)}>
                 {fsLoading ? '加载中...' : '刷新'}
@@ -541,7 +540,7 @@ export default function SessionToolsModal({ session, onClose }) {
                   </div>
                 </div>
                 {editFile.truncated && (
-                  <div style={{ fontSize: 12, color: 'var(--amber-fg)' }}>文件超过 512 KB，仅预览前 512 KB（只读）。</div>
+                  <div style={{ fontSize: 12, color: 'var(--amber-fg)' }}>仅预览前 512 KB（只读）</div>
                 )}
                 <textarea
                   value={editFile.content}

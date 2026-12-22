@@ -277,16 +277,16 @@ export default function AdminPanel({
       <header className="main-header" style={{ position: 'sticky', top: 0, zIndex: 20 }}>
         <div className="main-title">
           <span className="brand-dot" style={{ marginRight: 6 }}>A</span>
-          <span>ColabUI Admin · 内置 Drive 模型管理</span>
+          <span>ColabUI Admin</span>
           {quota && (
-            <span className="badge" style={{ marginLeft: 8 }}>
+            <span className="badge hide-mobile" style={{ marginLeft: 8 }}>
               {fmtBytes(quota.used_bytes)} / {fmtBytes(quota.limit_bytes)}
             </span>
           )}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {busyMsg && <span className="badge badge-amber">{busyMsg}</span>}
-          <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>{auth.username}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {busyMsg && <span className="badge badge-amber hide-mobile">{busyMsg}</span>}
+          <span className="hide-mobile" style={{ fontSize: 12.5, color: 'var(--muted)' }}>{auth.username}</span>
           <button
             className="btn btn-sm"
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -294,7 +294,7 @@ export default function AdminPanel({
           >
             {theme === 'dark' ? '☀️' : '🌙'}
           </button>
-          <a href="/console" className="btn btn-sm" style={{ textDecoration: 'none' }}>前往 /console</a>
+          <a href="/console" className="btn btn-sm" style={{ textDecoration: 'none' }}>/console</a>
           <button className="btn btn-sm btn-danger" onClick={onLogout}>退出</button>
         </div>
       </header>
@@ -338,7 +338,7 @@ export default function AdminPanel({
               }
             }
             if (allSessions.length === 0) {
-              return <div style={{ fontSize: 13, color: 'var(--muted)' }}>当前主账号暂无活跃会话；离线下载将默认自动启动临时 CPU 容器，完成后自动销毁。</div>
+              return <div style={{ fontSize: 13, color: 'var(--muted)' }}>暂无活跃会话</div>
             }
             return (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
@@ -454,9 +454,6 @@ export default function AdminPanel({
         <div className="modal-backdrop" onClick={() => setColabOAuthOpen(false)}>
           <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={onCompleteAdminColabOAuth}>
             <h3 style={{ marginTop: 0 }}>授权管理员 Colab 算力</h3>
-            <div className="hint" style={{ marginBottom: 10 }}>
-              1. 打开下方链接并授权 Google 账号；2. 将回调页显示的授权码粘贴到输入框提交。
-            </div>
             {colabOAuthUrl && (
               <div className="field">
                 <a className="btn btn-sm" href={colabOAuthUrl} target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>

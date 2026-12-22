@@ -93,21 +93,14 @@ export default function StudioTab({
           </div>
         </div>
 
-        <div className="hint" style={{ marginBottom: 12, lineHeight: 1.5 }}>
-          通过所选会话直接调用 ComfyUI CLI/API 执行；所需模型：
-          <code>z_image_turbo_int8_convrot.safetensors</code>、
-          <code>qwen_3_4b_fp8_mixed.safetensors</code>、
-          <code>ae.safetensors</code>。若环境未搭建、缺少模型或 ComfyUI 未启动，将直接返回具体报错。
-        </div>
-
         <div className="field">
           <label>正向提示词 (Prompt)</label>
           <textarea rows={3} value={gen.prompt} onChange={(e) => setGen({ ...gen, prompt: e.target.value })} required />
         </div>
 
         <div className="field">
-          <label>反向提示词 (可选)</label>
-          <textarea rows={2} value={gen.neg_prompt} onChange={(e) => setGen({ ...gen, neg_prompt: e.target.value })} placeholder="Z-Image Turbo 通常可留空" />
+          <label>反向提示词</label>
+          <textarea rows={2} value={gen.neg_prompt} onChange={(e) => setGen({ ...gen, neg_prompt: e.target.value })} placeholder="可选" />
         </div>
 
         <div className="row field">
@@ -138,7 +131,7 @@ export default function StudioTab({
 
         {onlineSessions.length === 0 && (
           <div className="err-text" style={{ marginBottom: 10 }}>
-            当前没有可用会话，请先前往「账号与会话」启动一个 Colab 会话。
+            暂无可用会话
           </div>
         )}
 
@@ -196,9 +189,9 @@ export default function StudioTab({
         </div>
 
         {genJobs.length === 0 ? (
-          <div style={{ color: 'var(--muted)', fontSize: 13.5 }}>暂无文生图任务，选择会话并提交后将显示在这里。</div>
+          <div style={{ color: 'var(--muted)', fontSize: 13.5 }}>暂无任务</div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: '72vh', overflowY: 'auto' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
             {genJobs.map((j) => {
               const finished = j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled'
               const badgeCls =
@@ -220,9 +213,9 @@ export default function StudioTab({
               return (
                 <div key={j.id} className="session-card">
                   <div className="session-head">
-                    <div className="session-title" style={{ minWidth: 0 }}>
+                    <div className="session-title">
                       <span className={`badge ${badgeCls}`}>{statusLabel}</span>
-                      <span style={{ wordBreak: 'break-word' }}>{j.summary}</span>
+                      <span style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{j.summary}</span>
                     </div>
                     <div className="toolbar">
                       {j.status === 'succeeded' && j.output_path && (

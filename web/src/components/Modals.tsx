@@ -93,15 +93,12 @@ export default function Modals({
         <div className="modal-backdrop" onClick={() => setCfgModal(false)}>
           <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={onSaveConfig}>
             <h3>转发公网地址设置</h3>
-            <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 12 }}>
-              Colab 容器内的反向隧道代理将主动回连到此地址（支持 IP:端口 或反代后的 HTTPS 域名）。
-            </div>
             <div className="field">
               <label>公网地址 (public_url)</label>
               <input
                 value={cfgPublicUrl}
                 onChange={(e) => setCfgPublicUrl(e.target.value)}
-                placeholder="例如 http://1.2.3.4:7865 或 https://colab.example.com"
+                placeholder="https://colab.example.com"
               />
             </div>
             {cfgMsg && <div className={cfgMsg.includes('成功') ? 'ok-text' : 'err-text'}>{cfgMsg}</div>}
@@ -124,7 +121,7 @@ export default function Modals({
               <input type="password" value={pwForm.old_password} onChange={(e) => setPwForm({ ...pwForm, old_password: e.target.value })} required />
             </div>
             <div className="field">
-              <label>新密码（至少 8 位）</label>
+              <label>新密码</label>
               <input type="password" value={pwForm.new_password} onChange={(e) => setPwForm({ ...pwForm, new_password: e.target.value })} required />
             </div>
             {pwMsg && <div className={pwMsg.includes('成功') ? 'ok-text' : 'err-text'}>{pwMsg}</div>}
@@ -143,7 +140,7 @@ export default function Modals({
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>添加 / 重登 Google 算力账号</h3>
             <div className="field">
-              <label>账号别名（如 acc3）</label>
+              <label>账号别名</label>
               <input value={oauthAcc} onChange={(e) => setOauthAcc(e.target.value)} />
             </div>
             <button
@@ -152,19 +149,19 @@ export default function Modals({
               disabled={isPending('oauth:start')}
               onClick={onStartOAuth}
             >
-              {isPending('oauth:start') ? '获取中...' : '1. 获取 Google OAuth 授权链接'}
+              {isPending('oauth:start') ? '获取中...' : '获取授权链接'}
             </button>
             {oauthUrl && (
               <div className="field">
-                <label>点击打开链接（建议无痕窗口登录目标 Google 账号）</label>
+                <label>授权链接</label>
                 <a href={oauthUrl} target="_blank" rel="noreferrer" style={{ color: '#818cf8', wordBreak: 'break-all', fontSize: 13 }}>
                   {oauthUrl}
                 </a>
               </div>
             )}
             <div className="field">
-              <label>2. 粘贴浏览器返回的授权码</label>
-              <input value={oauthCode} onChange={(e) => setOauthCode(e.target.value)} placeholder="粘贴授权码..." />
+              <label>授权码</label>
+              <input value={oauthCode} onChange={(e) => setOauthCode(e.target.value)} placeholder="粘贴授权码" />
             </div>
             {oauthMsg && <div className={oauthMsg.includes('成功') ? 'ok-text' : 'err-text'}>{oauthMsg}</div>}
             <div className="row" style={{ marginTop: 14 }}>

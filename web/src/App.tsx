@@ -1007,7 +1007,6 @@ export default function App() {
       <div className="login-wrap">
         <form className="login-card" onSubmit={onLogin}>
           <h1>ColabUI Admin</h1>
-          <p>本地管理员入口（与用户控制台 /console 分离）</p>
           <div className="field">
             <label>管理员用户名</label>
             <input
@@ -1055,7 +1054,6 @@ export default function App() {
       <div className="login-wrap">
         <div className="login-card">
           <h1>ColabUI Studio</h1>
-          <p>多账号云端 ComfyUI 与 Whisper 控制台</p>
 
           {auth.googleOAuthEnabled ? (
             <div style={{ marginTop: 16 }}>
@@ -1094,12 +1092,12 @@ export default function App() {
   const activeSyncCount = syncTasks.filter((t) => t.status === 'running' || t.status === 'pending').length
   const quotaPct = quota && quota.limit_bytes > 0 ? Math.min(100, (quota.used_bytes * 100) / quota.limit_bytes) : 0
   const tabMeta = {
-    models: { title: 'Drive 模型仓', subtitle: `${allModels.length} 个模型 · ${fmtBytes(totalModelBytes)}` },
-    sync: { title: '模型与工作流同步', subtitle: '双向同步模型与 ComfyUI 工作流' },
-    accounts: { title: '账号与 Colab 会话', subtitle: `${accounts.length} 个账号` },
-    settings: { title: '个人设置与账号绑定', subtitle: auth.email || auth.username },
-    studio: { title: '文生图与任务', subtitle: `${jobs.length} 条任务记录` },
-    gallery: { title: '成品图库', subtitle: `${outputs.length} 个归档文件` },
+    models: { title: 'Drive 模型仓', subtitle: `${allModels.length} · ${fmtBytes(totalModelBytes)}` },
+    sync: { title: '模型与工作流同步', subtitle: '' },
+    accounts: { title: '账号与 Colab 会话', subtitle: `${accounts.length}` },
+    settings: { title: '个人设置与账号绑定', subtitle: '' },
+    studio: { title: '文生图与任务', subtitle: '' },
+    gallery: { title: '成品图库', subtitle: `${outputs.length}` },
   }[tab] || { title: 'ColabUI Studio', subtitle: '' }
 
   const switchTab = (next) => {
@@ -1263,7 +1261,7 @@ export default function App() {
             </button>
             <span>{tabMeta.title}</span>
             {tabMeta.subtitle && (
-              <span style={{ fontSize: 12.5, fontWeight: 400, color: 'var(--muted)' }}>{tabMeta.subtitle}</span>
+              <span className="main-title-sub" style={{ fontSize: 12.5, fontWeight: 400, color: 'var(--muted)' }}>{tabMeta.subtitle}</span>
             )}
           </div>
           {busyMsg && <span className="badge badge-amber">{busyMsg}</span>}

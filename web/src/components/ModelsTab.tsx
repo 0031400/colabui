@@ -134,9 +134,7 @@ export default function ModelsTab({
 
         {filteredModels.length === 0 ? (
           <div style={{ color: 'var(--muted)', fontSize: 14, padding: '24px 0', textAlign: 'center' }}>
-            {isUserMode
-              ? '当前分类下暂无模型文件，可在右侧「从内置 Drive 下载」或「远程直链下载」添加。'
-              : '当前分类下暂无模型文件，可在右侧粘贴直链离线拉取。'}
+            暂无模型
           </div>
         ) : (
           filteredModels.map((m: any) => (
@@ -247,13 +245,11 @@ export default function ModelsTab({
             </div>
           ) : (
             <form onSubmit={onDownloadModel}>
-              <h2 style={{ marginTop: 0 }}>
-                {isUserMode ? '远程直链下载（直传我的模型库）' : '远程直链离线下载（Colab CPU 直传内置主仓）'}
-              </h2>
+              <h2 style={{ marginTop: 0 }}>远程直链下载</h2>
               <div className="row field">
                 {isUserMode && (
                   <div>
-                    <label>执行下载账号（免费 CPU）</label>
+                    <label>执行账号</label>
                     <select value={dl.account} onChange={(e) => setDl({ ...dl, account: e.target.value, sid: '' })}>
                       {accounts.map((a: any) => <option key={a.name} value={a.name}>{a.name}</option>)}
                     </select>
@@ -284,7 +280,7 @@ export default function ModelsTab({
                 </div>
               </div>
               <div className="field">
-                <label>远程下载直链（HuggingFace / Civitai / 任意直链）</label>
+                <label>下载直链</label>
                 <input
                   value={dl.url}
                   onChange={(e) => {
@@ -296,30 +292,30 @@ export default function ModelsTab({
                       filename: prev.filename ? prev.filename : guessed,
                     }))
                   }}
-                  placeholder="https://huggingface.co/.../resolve/main/xxx.safetensors"
+                  placeholder="https://..."
                   required
                 />
               </div>
               <div className="field">
-                <label>保存文件名（粘贴直链自动识别，可手动修改）</label>
+                <label>文件名</label>
                 <input
                   value={dl.filename}
                   onChange={(e) => setDl({ ...dl, filename: e.target.value })}
-                  placeholder="例如 flux1-dev-fp8.safetensors"
+                  placeholder="flux1-dev-fp8.safetensors"
                   required
                 />
               </div>
               <div className="field">
-                <label>可选 API Token（Bearer，用于 HF 受限模型或 Civitai）</label>
+                <label>API Token</label>
                 <input
                   type="password"
                   value={dl.token}
                   onChange={(e) => setDl({ ...dl, token: e.target.value })}
-                  placeholder="公开直链可留空"
+                  placeholder="可选"
                 />
               </div>
               <button className="btn btn-primary" style={{ width: '100%' }} type="submit" disabled={isPending('job:download')}>
-                {isPending('job:download') ? '提交中...' : '加入下载队列（不走本机流量）'}
+                {isPending('job:download') ? '提交中...' : '加入下载队列'}
               </button>
             </form>
           )}

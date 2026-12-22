@@ -46,10 +46,7 @@ export default function AccountsTab({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {accounts.length === 0 && auth?.authMode === 'google' && (
           <div className="card" style={{ textAlign: 'center', padding: '32px 20px' }}>
-            <div style={{ fontSize: 15, fontWeight: 500, marginBottom: 8 }}>尚未绑定 Colab 算力账号</div>
-            <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 14 }}>
-              前往「个人设置」为主账号或小号完成 Colab 算力授权后，即可在此创建 GPU/CPU 会话并运行 ComfyUI。
-            </div>
+            <div style={{ fontSize: 15, fontWeight: 500, marginBottom: 12 }}>尚未绑定 Colab 算力账号</div>
             <button className="btn btn-sm btn-primary" onClick={onGoSettings || onOpenOAuth}>
               前往个人设置绑定算力
             </button>
@@ -207,9 +204,7 @@ export default function AccountsTab({
                                     文件
                                   </button>
                                 </div>
-                              ) : (
-                                <span style={{ fontSize: 12, color: 'var(--muted)' }}>等待 Agent 上线后可使用工作台</span>
-                              )}
+                              ) : null}
                             </div>
 
                             <div className="toolbar">
@@ -231,7 +226,6 @@ export default function AccountsTab({
                                 <button
                                   className="btn btn-sm"
                                   disabled={isPending(`sess:comfy:${a.name}/${s.name}`)}
-                                  title="安装并启动 ComfyUI（已安装则跳过），进度与错误写入「日志 → ComfyUI」"
                                   onClick={() => onStartComfyUI(a.name, s.name)}
                                 >
                                   {isPending(`sess:comfy:${a.name}/${s.name}`) ? '下发中...' : '安装 ComfyUI'}
@@ -241,7 +235,6 @@ export default function AccountsTab({
                                 <button
                                   className="btn btn-sm"
                                   disabled={isPending(`sess:whisper:${a.name}/${s.name}`)}
-                                  title="仅安装 Whisper 环境（不下载模型，已安装则跳过），进度与错误写入「日志 → Whisper」"
                                   onClick={() => onInstallWhisperEnv(a.name, s.name)}
                                 >
                                   {isPending(`sess:whisper:${a.name}/${s.name}`) ? '下发中...' : '安装 Whisper'}
