@@ -448,6 +448,26 @@ func (h *UserAccountHandler) ListUserModels(ctx context.Context, uid int64) (map
 		entries := make([]UserModelEntry, 0, len(files))
 		for _, f := range files {
 			if f.MimeType == "application/vnd.google-apps.folder" {
+				if cat != "whisper" {
+					continue
+				}
+				var totalSz int64
+				if children, cerr := h.listDriveChildren(ctx, tok, f.ID); cerr == nil {
+					for _, c := range children {
+						if c.MimeType == "application/vnd.google-apps.folder" {
+							continue
+						}
+						csz, _ := strconv.ParseInt(c.Size, 10, 64)
+						totalSz += csz
+					}
+				}
+				entries = append(entries, UserModelEntry{
+					ID:           f.ID,
+					Name:         f.Name,
+					Category:     cat,
+					SizeBytes:    totalSz,
+					ModifiedTime: f.ModifiedTime,
+				})
 				continue
 			}
 			sz, _ := strconv.ParseInt(f.Size, 10, 64)
