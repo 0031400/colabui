@@ -1,5 +1,6 @@
-import React from 'react'
+import React, { useState } from 'react'
 import { fmtTime } from '../api'
+import SessionToolsModal from './SessionToolsModal'
 
 export default function AccountsTab({
   auth,
@@ -24,6 +25,7 @@ export default function AccountsTab({
   onCancelJob,
   isPending,
 }) {
+  const [toolModal, setToolModal] = useState(null) // { account, sid, initialTab }
   const runningComfyJob = jobs.find((j) => j.type === 'comfy_start' && j.status === 'running')
 
   return (
@@ -251,13 +253,33 @@ export default function AccountsTab({
                           </button>
                         )}
                         {!s.orphan && s.agent_online && (
-                          <button
-                            className="btn btn-sm"
-                            disabled={isPending(`sess:outnow:${a.name}/${s.name}`)}
-                            onClick={() => onSyncOutputsNow(a.name, s.name)}
-                          >
-                            {isPending(`sess:outnow:${a.name}/${s.name}`) ? '存档中...' : '立即存档'}
-                          </button>
+                          <>
+                            <button
+                              className="btn btn-sm"
+                              onClick={() => setToolModal({ account: a.name, sid: s.name, initialTab: 'logs' })}
+                            >
+                              日志
+                            </button>
+                            <button
+                              className="btn btn-sm"
+                              onClick={() => setToolModal({ account: a.name, sid: s.name, initialTab: 'shell' })}
+                            >
+                              WebShell
+                            </button>
+                            <button
+                              className="btn btn-sm"
+                              onClick={() => setToolModal({ account: a.name, sid: s.name, initialTab: 'files' })}
+                            >
+                              文件
+                            </button>
+                            <button
+                              className="btn btn-sm"
+                              disabled={isPending(`sess:outnow:${a.name}/${s.name}`)}
+                              onClick={() => onSyncOutputsNow(a.name, s.name)}
+                            >
+                              {isPending(`sess:outnow:${a.name}/${s.name}`) ? '存档中...' : '立即存档'}
+                            </button>
+                          </>
                         )}
                         <button
                           className="btn btn-sm btn-danger"
@@ -275,6 +297,13 @@ export default function AccountsTab({
           )
         })}
       </div>
+
+      {toolModal && (
+        <SessionToolsModal
+          session={toolModal}
+          onClose={() => setToolModal(null)}
+        />
+      )}
     </div>
   )
 }

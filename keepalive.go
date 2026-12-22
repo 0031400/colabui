@@ -211,14 +211,18 @@ func (km *KeepaliveManager) runPing(ctx context.Context, acc, sid string) Keepal
 		if strings.Contains(strings.ToLower(msg), "not found") {
 			e.Enabled = false
 			log.Printf("[keepalive] %s session gone, auto-disabled: %s", key, msg)
+			sessionLogs.Append(key, "keepalive", "session gone, auto-disabled: "+msg)
 		} else {
 			log.Printf("[keepalive] %s ping failed: %s", key, msg)
+			sessionLogs.Append(key, "keepalive", "ping failed: "+msg)
 		}
 	} else {
 		e.Count++
 		e.LastPingAt = time.Now().Format(time.RFC3339)
 		e.LastError = ""
-		log.Printf("[keepalive] %s ok (#%d): %s", key, e.Count, fmt.Sprintf("%.60s", outStr))
+		shortOut := fmt.Sprintf("%.60s", outStr)
+		log.Printf("[keepalive] %s ok (#%d): %s", key, e.Count, shortOut)
+		sessionLogs.Append(key, "keepalive", fmt.Sprintf("ok (#%d): %s", e.Count, shortOut))
 	}
 	return KeepaliveStatus{
 		Enabled:    e.Enabled,

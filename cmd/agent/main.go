@@ -110,6 +110,12 @@ type CommandPayload struct {
 	PluginFiles   []string `json:"plugin_files,omitempty"`
 	InstallDeps   bool     `json:"install_deps,omitempty"`
 	Overwrite     bool     `json:"overwrite,omitempty"`
+	CWD           string   `json:"cwd,omitempty"`
+	Path          string   `json:"path,omitempty"`
+	Content       string   `json:"content,omitempty"`
+	DataBase64    string   `json:"data_base64,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	Lines         int      `json:"lines,omitempty"`
 }
 
 type AgentEvent struct {
@@ -291,6 +297,24 @@ func handleCommand(cmdID, b64 string) {
 		} else {
 			postEvent(cmdID, AgentEvent{Type: "done", OK: true, Data: map[string]any{"archived": archived}})
 		}
+	case "shell_exec":
+		runShellExec(ctx, cmdID, p)
+	case "tail_log":
+		runTailLog(cmdID, p)
+	case "fs_list":
+		runFSList(cmdID, p)
+	case "fs_read":
+		runFSRead(cmdID, p)
+	case "fs_write":
+		runFSWrite(cmdID, p)
+	case "fs_mkdir":
+		runFSMkdir(cmdID, p)
+	case "fs_delete":
+		runFSDelete(cmdID, p)
+	case "fs_download":
+		runFSDownload(cmdID, p)
+	case "fs_upload":
+		runFSUpload(cmdID, p)
 	case "sync_model":
 		if strings.Contains(p.Category, "..") || strings.Contains(p.Category, "/") ||
 			strings.Contains(p.Filename, "..") || strings.Contains(p.Filename, "/") || p.Filename == "" {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -213,7 +214,9 @@ func main() {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		drive.InvalidateOutputs()
-		log.Printf("[output-sync] %s uploaded %s/%s (%d bytes)", key, req.DrivePath, req.Filename, req.SizeBytes)
+		msg := fmt.Sprintf("uploaded %s/%s (%d bytes)", req.DrivePath, req.Filename, req.SizeBytes)
+		log.Printf("[output-sync] %s %s", key, msg)
+		sessionLogs.Append(key, "output", msg)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("GET /api/agent/workflows/list", func(w http.ResponseWriter, r *http.Request) {
@@ -360,6 +363,223 @@ func main() {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "keepalive": st})
+	}))
+
+	// Per-session Logs, WebShell, and File Manager routes
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/logs", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		acc := r.PathValue("name")
+		sid := r.PathValue("sid")
+		key := acc + "/" + sid
+		source := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source")))
+		if source == "" {
+			source = "all"
+		}
+		limit := 300
+		if lStr := r.URL.Query().Get("limit"); lStr != "" {
+			var parsed int
+			if _, err := fmt.Sscanf(lStr, "%d", &parsed); err == nil && parsed > 0 && parsed <= 1000 {
+				limit = parsed
+			}
+		}
+		entries := sessionLogs.List(key, source, limit)
+		remoteContent := ""
+		if (source == "all" || source == "comfyui" || source == "agent") && tunnels.IsConnected(key) {
+			tailSrc := "comfyui"
+			if source == "agent" {
+				tailSrc = "agent"
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			defer cancel()
+			if ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{"action": "tail_log", "source": tailSrc, "lines": limit}); err == nil {
+				if txt, ok := ev.Data["content"].(string); ok {
+					remoteContent = txt
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "remote_content": remoteContent})
+	}))
+
+	mux.HandleFunc("DELETE /api/accounts/{name}/sessions/{sid}/logs", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("name") + "/" + r.PathValue("sid")
+		sessionLogs.Clear(key)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/shell/exec", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("name") + "/" + r.PathValue("sid")
+		var req struct {
+			Cmd string `json:"cmd"`
+			CWD string `json:"cwd"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		sessionLogs.Append(key, "shell", "$ "+strings.TrimSpace(req.Cmd))
+		ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action": "shell_exec",
+			"script": req.Cmd,
+			"cwd":    req.CWD,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, ev.Data)
+	}))
+
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/fs/list", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("name") + "/" + r.PathValue("sid")
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action": "fs_list",
+			"path":   r.URL.Query().Get("path"),
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, ev.Data)
+	}))
+
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/fs/read", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("name") + "/" + r.PathValue("sid")
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action": "fs_read",
+			"path":   r.URL.Query().Get("path"),
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, ev.Data)
+	}))
+
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/fs/write", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("name") + "/" + r.PathValue("sid")
+		var req struct {
+			Path    string `json:"path"`
+			Content string `json:"content"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action":  "fs_write",
+			"path":    req.Path,
+			"content": req.Content,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		sessionLogs.Append(key, "server", "saved file: "+req.Path)
+		writeJSON(w, http.StatusOK, ev.Data)
+	}))
+
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/fs/mkdir", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("name") + "/" + r.PathValue("sid")
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action": "fs_mkdir",
+			"path":   req.Path,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, ev.Data)
+	}))
+
+	mux.HandleFunc("DELETE /api/accounts/{name}/sessions/{sid}/fs/delete", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("name") + "/" + r.PathValue("sid")
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action": "fs_delete",
+			"path":   req.Path,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		sessionLogs.Append(key, "server", "deleted path: "+req.Path)
+		writeJSON(w, http.StatusOK, ev.Data)
+	}))
+
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/fs/download", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("name") + "/" + r.PathValue("sid")
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action": "fs_download",
+			"path":   r.URL.Query().Get("path"),
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		b64, _ := ev.Data["data_base64"].(string)
+		name, _ := ev.Data["name"].(string)
+		raw, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			http.Error(w, "decode failed", http.StatusInternalServerError)
+			return
+		}
+		if name == "" {
+			name = "download.bin"
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(name, `"`, "")))
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/fs/upload", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("name") + "/" + r.PathValue("sid")
+		var req struct {
+			Path       string `json:"path"`
+			DataBase64 string `json:"data_base64"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024*1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误或文件过大"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action":      "fs_upload",
+			"path":        req.Path,
+			"data_base64": req.DataBase64,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		sessionLogs.Append(key, "server", "uploaded file: "+req.Path)
+		writeJSON(w, http.StatusOK, ev.Data)
 	}))
 
 	// Tunnel management routes (authenticated by admin session cookie)
