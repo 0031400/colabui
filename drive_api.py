@@ -111,18 +111,40 @@ def cmd_models():
             pageSize=200,
         ).execute().get("files", [])
         seen_ids = {x["id"] for x in result.get("whisper", [])}
-        extra = [
-            {
-                "id": f["id"],
-                "name": f["name"],
+        extra = []
+        for f in sorted(w_files, key=lambda x: x["name"].lower()):
+            if f["id"] not in seen_ids:
+                extra.append({
+                    "id": f["id"],
+                    "name": f["name"],
+                    "category": "whisper",
+                    "size_bytes": int(f.get("size", 0)),
+                    "modified_time": f.get("modifiedTime", ""),
+                    "web_view_link": f.get("webViewLink", ""),
+                })
+        # Also include uncompressed Whisper model folders (e.g. AI_Studio/whisper/models/small/)
+        w_dirs = svc.files().list(
+            q=f"'{w_models_id}' in parents and mimeType = '{FOLDER_MIME}' and trashed = false",
+            fields="files(id, name, modifiedTime, webViewLink)",
+            pageSize=50,
+        ).execute().get("files", [])
+        for d in sorted(w_dirs, key=lambda x: x["name"].lower()):
+            if d["id"] in seen_ids:
+                continue
+            children = svc.files().list(
+                q=f"'{d['id']}' in parents and mimeType != '{FOLDER_MIME}' and trashed = false",
+                fields="files(id, size)",
+                pageSize=50,
+            ).execute().get("files", [])
+            total_sz = sum(int(c.get("size", 0)) for c in children)
+            extra.append({
+                "id": d["id"],
+                "name": d["name"],
                 "category": "whisper",
-                "size_bytes": int(f.get("size", 0)),
-                "modified_time": f.get("modifiedTime", ""),
-                "web_view_link": f.get("webViewLink", ""),
-            }
-            for f in sorted(w_files, key=lambda x: x["name"].lower())
-            if f["id"] not in seen_ids
-        ]
+                "size_bytes": total_sz,
+                "modified_time": d.get("modifiedTime", ""),
+                "web_view_link": d.get("webViewLink", ""),
+            })
         result["whisper"] = result.get("whisper", []) + extra
 
     print(json.dumps(result))
@@ -443,11 +465,26 @@ def cmd_whisper_list():
             if not sid:
                 continue
             q = f"'{sid}' in parents and trashed = false"
-            files = svc.files().list(q=q, fields="files(id, name, size)", pageSize=100).execute().get("files", [])
-            result[sub] = [
-                {"id": f["id"], "name": f["name"], "size_bytes": int(f.get("size", 0))}
-                for f in files
-            ]
+            files = svc.files().list(q=q, fields="files(id, name, size, mimeType)", pageSize=100).execute().get("files", [])
+            entries = []
+            for f in files:
+                if f.get("mimeType") == FOLDER_MIME:
+                    children = svc.files().list(
+                        q=f"'{f['id']}' in parents and mimeType != '{FOLDER_MIME}' and trashed = false",
+                        fields="files(id, name, size)",
+                        pageSize=50,
+                    ).execute().get("files", [])
+                    total_sz = sum(int(c.get("size", 0)) for c in children)
+                    entries.append({
+                        "id": f["id"],
+                        "name": f["name"],
+                        "size_bytes": total_sz,
+                        "is_dir": True,
+                        "files": [{"id": c["id"], "name": c["name"], "size_bytes": int(c.get("size", 0))} for c in children],
+                    })
+                else:
+                    entries.append({"id": f["id"], "name": f["name"], "size_bytes": int(f.get("size", 0))})
+            result[sub] = entries
     print(json.dumps(result))
 
 

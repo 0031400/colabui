@@ -425,9 +425,11 @@ func (d *DriveManager) FindModelFile(ctx context.Context, category, filename str
 }
 
 type WhisperDriveFile struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	SizeBytes int64  `json:"size_bytes"`
+	ID        string             `json:"id"`
+	Name      string             `json:"name"`
+	SizeBytes int64              `json:"size_bytes"`
+	IsDir     bool               `json:"is_dir,omitempty"`
+	Files     []WhisperDriveFile `json:"files,omitempty"`
 }
 
 type WhisperAssetsResp struct {

@@ -21,9 +21,11 @@ const (
 )
 
 type whisperDriveFile struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	SizeBytes int64  `json:"size_bytes"`
+	ID        string             `json:"id"`
+	Name      string             `json:"name"`
+	SizeBytes int64              `json:"size_bytes"`
+	IsDir     bool               `json:"is_dir,omitempty"`
+	Files     []whisperDriveFile `json:"files,omitempty"`
 }
 
 type whisperAssetsResp struct {
@@ -341,8 +343,29 @@ func ensureWhisperModelFromDrive(ctx context.Context, cmdID string, assets *whis
 	tmpArchive := filepath.Join(whisperModelsRoot, archiveName+".tmp")
 	defer os.Remove(tmpArchive)
 
-	// 1. Try restoring model archive from Drive
+	// 1. Prefer uncompressed model folder from Drive (no tar/gzip overhead)
 	if assets != nil {
+		if md, ok := findDriveFile(assets.Models, key); ok && md.IsDir && len(md.Files) > 0 {
+			postEvent(cmdID, AgentEvent{Type: "progress", Percent: 12, Log: fmt.Sprintf("正在从 Drive 直拉未压缩模型 %s...", modelName)})
+			_ = os.RemoveAll(localDir)
+			if err := os.MkdirAll(localDir, 0o755); err == nil {
+				allOK := true
+				for _, f := range md.Files {
+					if err := downloadDriveFile(ctx, assets.AccessToken, f.ID, filepath.Join(localDir, f.Name), f.SizeBytes, nil); err != nil {
+						allOK = false
+						break
+					}
+				}
+				if allOK {
+					if st, err := os.Stat(marker); err == nil && st.Size() > 1024*1024 {
+						postEvent(cmdID, AgentEvent{Type: "log", Log: "已从 Drive 恢复模型: " + modelName})
+						return localDir, nil
+					}
+				}
+			}
+			postEvent(cmdID, AgentEvent{Type: "log", Log: "从 Drive 恢复未压缩模型失败，尝试压缩包回退"})
+		}
+		// Fallback: legacy .tar.gz archive
 		if mf, ok := findDriveFile(assets.Models, archiveName); ok && mf.ID != "" {
 			postEvent(cmdID, AgentEvent{Type: "progress", Percent: 12, Log: fmt.Sprintf("正在从 Drive 拉取模型 %s...", modelName)})
 			if err := downloadDriveFile(ctx, assets.AccessToken, mf.ID, tmpArchive, mf.SizeBytes, nil); err == nil {
