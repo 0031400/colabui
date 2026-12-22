@@ -277,3 +277,55 @@ func (d *DriveManager) EnsureOutputTarget(ctx context.Context, subdir string, fo
 	d.mu.Unlock()
 	return &out, nil
 }
+
+type WorkflowFileEntry struct {
+	ID           string `json:"id"`
+	RelPath      string `json:"rel_path"`
+	SizeBytes    int64  `json:"size_bytes"`
+	ModifiedTime string `json:"modified_time"`
+}
+
+type WorkflowListResp struct {
+	AccessToken string              `json:"access_token"`
+	RootID      string              `json:"root_id"`
+	Files       []WorkflowFileEntry `json:"files"`
+}
+
+type WorkflowTargetResp struct {
+	AccessToken string `json:"access_token"`
+	FolderID    string `json:"folder_id"`
+	FileID      string `json:"file_id"`
+	Name        string `json:"name"`
+}
+
+func (d *DriveManager) ListWorkflowsForAgent(ctx context.Context) (*WorkflowListResp, error) {
+	c, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	b, err := d.runDriveAPI(c, "workflows_list")
+	if err != nil {
+		return nil, err
+	}
+	var out WorkflowListResp
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (d *DriveManager) WorkflowUploadTarget(ctx context.Context, relPath string) (*WorkflowTargetResp, error) {
+	relPath = strings.TrimSpace(strings.ReplaceAll(relPath, "\\", "/"))
+	if relPath == "" || strings.Contains(relPath, "..") {
+		return nil, errors.New("非法工作流路径")
+	}
+	c, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	b, err := d.runDriveAPI(c, "workflow_target", relPath)
+	if err != nil {
+		return nil, err
+	}
+	var out WorkflowTargetResp
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

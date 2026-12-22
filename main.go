@@ -196,6 +196,37 @@ func main() {
 		log.Printf("[output-sync] %s uploaded %s/%s (%d bytes)", key, req.DrivePath, req.Filename, req.SizeBytes)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
+	mux.HandleFunc("GET /api/agent/workflows/list", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		res, err := drive.ListWorkflowsForAgent(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+	mux.HandleFunc("POST /api/agent/workflows/upload-target", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			RelPath string `json:"rel_path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		res, err := drive.WorkflowUploadTarget(r.Context(), req.RelPath)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
 
 	// Per-session output auto-sync controls
 	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/output-sync", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {

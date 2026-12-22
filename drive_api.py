@@ -220,6 +220,75 @@ def cmd_download(file_id: str, dst_path: str):
     print(json.dumps({"ok": True, "path": dst_path}))
 
 
+def cmd_workflows_list():
+    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+    if not creds.valid and creds.refresh_token:
+        creds.refresh(Request())
+        TOKEN_FILE.write_text(creds.to_json())
+    svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+    ai_id = ensure_folder(svc, "root", "AI_Studio")
+    wf_id = ensure_folder(svc, ai_id, "workflows")
+    items = []
+
+    def walk(fid: str, prefix: str, depth: int):
+        children = svc.files().list(
+            q=f"'{fid}' in parents and trashed = false",
+            fields="files(id, name, size, mimeType, modifiedTime)",
+            pageSize=200,
+        ).execute().get("files", [])
+        for f in children:
+            name = f.get("name", "")
+            if not name or name.startswith("."):
+                continue
+            rel = f"{prefix}/{name}" if prefix else name
+            if f.get("mimeType") == FOLDER_MIME:
+                if depth < 4:
+                    walk(f["id"], rel, depth + 1)
+                continue
+            if name.lower().endswith(".json"):
+                items.append({
+                    "id": f["id"],
+                    "rel_path": rel,
+                    "size_bytes": int(f.get("size", 0)),
+                    "modified_time": f.get("modifiedTime", ""),
+                })
+
+    walk(wf_id, "", 1)
+    print(json.dumps({
+        "access_token": creds.token,
+        "root_id": wf_id,
+        "files": items,
+    }))
+
+
+def cmd_workflow_target(rel_path: str):
+    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+    if not creds.valid and creds.refresh_token:
+        creds.refresh(Request())
+        TOKEN_FILE.write_text(creds.to_json())
+    svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+    ai_id = ensure_folder(svc, "root", "AI_Studio")
+    cur_id = ensure_folder(svc, ai_id, "workflows")
+
+    parts = [p.strip() for p in rel_path.replace("\\", "/").split("/") if p.strip() and p.strip() not in (".", "..")]
+    if not parts:
+        raise SystemExit("非法工作流路径")
+    fname = parts[-1]
+    for d in parts[:-1]:
+        cur_id = ensure_folder(svc, cur_id, d)
+
+    safe_name = fname.replace("'", "\\'")
+    q = f"name = '{safe_name}' and '{cur_id}' in parents and mimeType != '{FOLDER_MIME}' and trashed = false"
+    existing = svc.files().list(q=q, fields="files(id, name)", pageSize=5).execute().get("files", [])
+    file_id = existing[0]["id"] if existing else ""
+    print(json.dumps({
+        "access_token": creds.token,
+        "folder_id": cur_id,
+        "file_id": file_id,
+        "name": fname,
+    }))
+
+
 def cmd_token():
     creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
     if not creds.valid and creds.refresh_token:
@@ -274,5 +343,9 @@ if __name__ == "__main__":
         cmd_token()
     elif cmd == "output_folder" and len(sys.argv) >= 3:
         cmd_output_folder(sys.argv[2], sys.argv[3] if len(sys.argv) >= 4 else "")
+    elif cmd == "workflows_list":
+        cmd_workflows_list()
+    elif cmd == "workflow_target" and len(sys.argv) >= 3:
+        cmd_workflow_target(sys.argv[2])
     else:
-        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download|token|output_folder ...")
+        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download|token|output_folder|workflows_list|workflow_target ...")

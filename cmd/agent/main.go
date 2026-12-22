@@ -58,7 +58,14 @@ var (
 	outputSyncMu    sync.Mutex
 	seenOutputs     = make(map[string]outputFileSig)
 	uploadedOutputs = make(map[string]outputFileSig)
+
+	workflowSyncMu    sync.Mutex
+	workflowsPulled   atomic.Bool
+	seenWorkflows     = make(map[string]outputFileSig)
+	uploadedWorkflows = make(map[string]outputFileSig)
 )
+
+const workflowLocalRoot = "/content/ComfyUI/user/default/workflows"
 
 type outputFileSig struct {
 	size    int64
@@ -598,6 +605,10 @@ func runStartComfyUI(ctx context.Context, cmdID string, p CommandPayload) {
 		return
 	}
 
+	if pulled, wErr := pullWorkflowsFromDrive(); wErr == nil && pulled > 0 {
+		logLine(fmt.Sprintf("已从主网盘 AI_Studio/workflows/ 同步 %d 个工作流", pulled))
+	}
+
 	args := []string{"main.py", "--listen", comfyHost, "--port", comfyPort, "--disable-auto-launch"}
 	gpuName, _, _ := probeGPU()
 	if gpuName == "" {
@@ -986,6 +997,215 @@ func outputWatcherLoop() {
 	}
 }
 
+type workflowListResp struct {
+	AccessToken string `json:"access_token"`
+	Files       []struct {
+		ID        string `json:"id"`
+		RelPath   string `json:"rel_path"`
+		SizeBytes int64  `json:"size_bytes"`
+	} `json:"files"`
+}
+
+type workflowTargetResp struct {
+	AccessToken string `json:"access_token"`
+	FolderID    string `json:"folder_id"`
+	FileID      string `json:"file_id"`
+	Name        string `json:"name"`
+}
+
+func pullWorkflowsFromDrive() (int, error) {
+	workflowSyncMu.Lock()
+	defer workflowSyncMu.Unlock()
+
+	if _, err := os.Stat("/content/ComfyUI"); err != nil {
+		return 0, err
+	}
+	_ = os.MkdirAll(workflowLocalRoot, 0755)
+
+	u := fmt.Sprintf("%s/api/agent/workflows/list?%s", publicURL, authQuery())
+	resp, err := apiClient.Get(u)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return 0, fmt.Errorf("workflows list HTTP %d", resp.StatusCode)
+	}
+	var wl workflowListResp
+	if err := json.NewDecoder(resp.Body).Decode(&wl); err != nil {
+		return 0, err
+	}
+	pulled := 0
+	for _, f := range wl.Files {
+		cleanRel := filepath.Clean(strings.ReplaceAll(f.RelPath, "\\", "/"))
+		if cleanRel == "." || strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
+			continue
+		}
+		dst := filepath.Join(workflowLocalRoot, cleanRel)
+		if st, err := os.Stat(dst); err == nil && st.Size() == f.SizeBytes && f.SizeBytes > 0 {
+			uploadedWorkflows[cleanRel] = outputFileSig{size: st.Size(), modUnix: st.ModTime().UnixNano()}
+			continue
+		}
+		if err := downloadDriveFile(context.Background(), wl.AccessToken, f.ID, dst, f.SizeBytes, nil); err != nil {
+			log.Printf("[workflow-sync] pull %s failed: %v", cleanRel, err)
+			continue
+		}
+		if st, err := os.Stat(dst); err == nil {
+			uploadedWorkflows[cleanRel] = outputFileSig{size: st.Size(), modUnix: st.ModTime().UnixNano()}
+		}
+		pulled++
+	}
+	workflowsPulled.Store(true)
+	if pulled > 0 {
+		log.Printf("[workflow-sync] pulled %d workflows from Drive", pulled)
+	}
+	return pulled, nil
+}
+
+func pushWorkflowToDrive(localPath, relPath string) error {
+	data, err := os.ReadFile(localPath)
+	if err != nil {
+		return err
+	}
+	body, _ := json.Marshal(map[string]any{"rel_path": relPath})
+	u := fmt.Sprintf("%s/api/agent/workflows/upload-target?%s", publicURL, authQuery())
+	req, err := http.NewRequest("POST", u, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := apiClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("workflow upload-target HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var wt workflowTargetResp
+	if err := json.NewDecoder(resp.Body).Decode(&wt); err != nil {
+		return err
+	}
+
+	if wt.FileID != "" {
+		// In-place update existing workflow file
+		patchURL := fmt.Sprintf("https://www.googleapis.com/upload/drive/v3/files/%s?uploadType=media", url.PathEscape(wt.FileID))
+		pReq, err := http.NewRequest("PATCH", patchURL, bytes.NewReader(data))
+		if err != nil {
+			return err
+		}
+		pReq.Header.Set("Authorization", "Bearer "+wt.AccessToken)
+		pReq.Header.Set("Content-Type", "application/json")
+		pResp, err := apiClient.Do(pReq)
+		if err != nil {
+			return err
+		}
+		raw, _ := io.ReadAll(io.LimitReader(pResp.Body, 512))
+		_ = pResp.Body.Close()
+		if pResp.StatusCode < 200 || pResp.StatusCode >= 300 {
+			return fmt.Errorf("workflow PATCH HTTP %d: %s", pResp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		log.Printf("[workflow-sync] updated %s (%d bytes)", relPath, len(data))
+		return nil
+	}
+
+	// Create new workflow file via resumable upload
+	metaBytes, _ := json.Marshal(map[string]any{
+		"name":    wt.Name,
+		"parents": []string{wt.FolderID},
+	})
+	initReq, err := http.NewRequest("POST", "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable", bytes.NewReader(metaBytes))
+	if err != nil {
+		return err
+	}
+	initReq.Header.Set("Authorization", "Bearer "+wt.AccessToken)
+	initReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
+	initReq.Header.Set("X-Upload-Content-Type", "application/json")
+	initReq.Header.Set("X-Upload-Content-Length", strconv.Itoa(len(data)))
+	initResp, err := apiClient.Do(initReq)
+	if err != nil {
+		return err
+	}
+	loc := initResp.Header.Get("Location")
+	status := initResp.StatusCode
+	raw, _ := io.ReadAll(io.LimitReader(initResp.Body, 512))
+	_ = initResp.Body.Close()
+	if status < 200 || status >= 300 || loc == "" {
+		return fmt.Errorf("workflow create init HTTP %d: %s", status, strings.TrimSpace(string(raw)))
+	}
+	putReq, err := http.NewRequest("PUT", loc, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := apiClient.Do(putReq)
+	if err != nil {
+		return err
+	}
+	putRaw, _ := io.ReadAll(io.LimitReader(putResp.Body, 512))
+	_ = putResp.Body.Close()
+	if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
+		return fmt.Errorf("workflow create PUT HTTP %d: %s", putResp.StatusCode, strings.TrimSpace(string(putRaw)))
+	}
+	log.Printf("[workflow-sync] created %s (%d bytes)", relPath, len(data))
+	return nil
+}
+
+func scanAndPushWorkflows() {
+	workflowSyncMu.Lock()
+	defer workflowSyncMu.Unlock()
+
+	if _, err := os.Stat(workflowLocalRoot); err != nil {
+		return
+	}
+	_ = filepath.WalkDir(workflowLocalRoot, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.ToLower(name), ".json") {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.Size() <= 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(workflowLocalRoot, p)
+		if err != nil {
+			return nil
+		}
+		sig := outputFileSig{size: info.Size(), modUnix: info.ModTime().UnixNano()}
+		if prev, ok := uploadedWorkflows[rel]; ok && prev == sig {
+			return nil
+		}
+		prevSeen, hasSeen := seenWorkflows[rel]
+		seenWorkflows[rel] = sig
+		if (!hasSeen || prevSeen != sig) && time.Since(info.ModTime()) < time.Second {
+			return nil
+		}
+		if err := pushWorkflowToDrive(p, rel); err != nil {
+			log.Printf("[workflow-sync] push %s failed: %v", rel, err)
+			return nil
+		}
+		uploadedWorkflows[rel] = sig
+		return nil
+	})
+}
+
+func workflowWatcherLoop() {
+	for {
+		time.Sleep(4 * time.Second)
+		if _, err := os.Stat("/content/ComfyUI"); err != nil {
+			continue
+		}
+		if !workflowsPulled.Load() {
+			_, _ = pullWorkflowsFromDrive()
+		}
+		scanAndPushWorkflows()
+	}
+}
+
 func main() {
 	if publicURL == "" || account == "" || sid == "" || token == "" {
 		log.Fatal("missing AGENT_PUBLIC_URL / AGENT_ACCOUNT / AGENT_SID / AGENT_TOKEN")
@@ -995,6 +1215,7 @@ func main() {
 
 	go heartbeatLoop()
 	go outputWatcherLoop()
+	go workflowWatcherLoop()
 
 	for {
 		ctrlURL := fmt.Sprintf("%s/api/tunnel/control?%s", publicURL, authQuery())
