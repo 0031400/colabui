@@ -139,6 +139,7 @@ export default function App() {
     steps: 8,
     cfg: 1.0,
     seed: -1,
+    count: 1,
     auto_stop: false,
   }
   const [gen, setGen] = useState(() => {
@@ -500,10 +501,12 @@ export default function App() {
             steps: Number(gen.steps),
             cfg: Number(gen.cfg),
             seed: Number(gen.seed),
+            count: Math.max(1, Math.min(50, Number(gen.count) || 1)),
           }),
         })
-        setJobs((prev) => [j, ...prev])
-        setSelectedJobId(j.id)
+        const created = Array.isArray(j?.jobs) ? j.jobs : [j]
+        setJobs((prev) => [...created, ...prev])
+        if (created[0]?.id) setSelectedJobId(created[0].id)
       } catch (err) {
         alert(err.message)
       }

@@ -1908,12 +1908,16 @@ PYEOF`, j.OutputPath)
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权操作该账号"})
 			return
 		}
-		j, err := jobs.StartGenerate(req)
+		list, err := jobs.StartGenerateBatch(req)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, j)
+		if len(list) == 1 {
+			writeJSON(w, http.StatusOK, list[0])
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"jobs": list})
 	}))
 
 	// Authenticated ComfyUI reverse proxy: /comfyui/{acc}/{sid}/

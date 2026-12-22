@@ -40,6 +40,7 @@ type GenerateRequest struct {
 	Steps      int     `json:"steps"`
 	CFG        float64 `json:"cfg"`
 	Seed       int64   `json:"seed"`
+	Count      int     `json:"count"`
 	AutoStop   bool    `json:"auto_stop"`
 }
 
@@ -275,8 +276,23 @@ func (jm *JobManager) finish(j *Job, status, errMsg string) {
 }
 
 func (jm *JobManager) StartGenerate(req GenerateRequest) (*Job, error) {
+	list, err := jm.StartGenerateBatch(req)
+	if err != nil {
+		return nil, err
+	}
+	return list[0], nil
+}
+
+func (jm *JobManager) StartGenerateBatch(req GenerateRequest) ([]*Job, error) {
 	if err := jm.colab.ValidateAccountName(req.Account); err != nil {
 		return nil, err
+	}
+	count := req.Count
+	if count <= 0 {
+		count = 1
+	}
+	if count > 50 {
+		count = 50
 	}
 	if strings.TrimSpace(req.Template) == "" {
 		req.Template = "z-image-turbo"
@@ -298,25 +314,56 @@ func (jm *JobManager) StartGenerate(req GenerateRequest) (*Job, error) {
 		if req.CFG <= 0 {
 			req.CFG = 1.0
 		}
-		if req.Seed < 0 {
-			req.Seed = rand.Int64N(2147483647)
-		}
-		j := &Job{
-			ID:        fmt.Sprintf("gen-%d", time.Now().UnixMilli()),
-			Type:      "generate",
-			Account:   req.Account,
-			Hardware:  req.SID,
-			Status:    "running",
-			Summary:   fmt.Sprintf("[z-image · %s/%s] %s", req.Account, req.SID, truncate(req.Prompt, 42)),
-			CreatedAt: time.Now().Format(time.RFC3339),
+		nowMs := time.Now().UnixMilli()
+		nowStr := time.Now().Format(time.RFC3339)
+		baseSeed := req.Seed
+		jobs := make([]*Job, 0, count)
+		reqs := make([]GenerateRequest, 0, count)
+		for i := 0; i < count; i++ {
+			r := req
+			r.Count = 1
+			if baseSeed < 0 {
+				r.Seed = rand.Int64N(2147483647)
+			} else {
+				r.Seed = baseSeed + int64(i)
+			}
+			id := fmt.Sprintf("gen-%d", nowMs)
+			summary := fmt.Sprintf("[z-image · %s/%s] %s", req.Account, req.SID, truncate(req.Prompt, 42))
+			if count > 1 {
+				id = fmt.Sprintf("gen-%d-%d", nowMs, i+1)
+				summary = fmt.Sprintf("[z-image · %s/%s #%d/%d] %s", req.Account, req.SID, i+1, count, truncate(req.Prompt, 36))
+			}
+			j := &Job{
+				ID:        id,
+				Type:      "generate",
+				Account:   req.Account,
+				Hardware:  req.SID,
+				Status:    "running",
+				Summary:   summary,
+				CreatedAt: nowStr,
+			}
+			jobs = append(jobs, j)
+			reqs = append(reqs, r)
 		}
 		jm.mu.Lock()
-		jm.jobs = append([]*Job{j}, jm.jobs...)
+		for i := len(jobs) - 1; i >= 0; i-- {
+			jm.jobs = append([]*Job{jobs[i]}, jm.jobs...)
+		}
 		jm.saveLocked()
 		jm.mu.Unlock()
+		for _, j := range jobs {
+			jm.persistJobAsync(j)
+		}
 
-		go jm.executeZImageTemplate(j, req)
-		return j, nil
+		go func() {
+			for i := range jobs {
+				if jm.Get(jobs[i].ID) == nil || jm.Get(jobs[i].ID).Status == "canceled" {
+					continue
+				}
+				jm.executeZImageTemplate(jobs[i], reqs[i])
+			}
+		}()
+		return jobs, nil
 	}
 	if req.Checkpoint == "" {
 		req.Checkpoint = "v1-5-pruned-emaonly-fp16.safetensors"
@@ -355,7 +402,7 @@ func (jm *JobManager) StartGenerate(req GenerateRequest) (*Job, error) {
 	jm.mu.Unlock()
 
 	go jm.executeGenerate(j, req)
-	return j, nil
+	return []*Job{j}, nil
 }
 
 func (jm *JobManager) executeZImageTemplate(j *Job, req GenerateRequest) {

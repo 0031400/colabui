@@ -17,7 +17,6 @@ export default function StudioTab({
   const [previewJob, setPreviewJob] = useState(null)
 
   const genJobs = useMemo(() => (jobs || []).filter((j) => j.type === 'generate'), [jobs])
-  const runningGenJob = genJobs.find((j) => j.status === 'running')
   const hasFailed = genJobs.some((j) => j.status === 'failed')
   const hasFinished = genJobs.some((j) => j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled')
 
@@ -127,6 +126,16 @@ export default function StudioTab({
             <label>Seed (-1 随机)</label>
             <input type="number" value={gen.seed} onChange={(e) => setGen({ ...gen, seed: e.target.value })} />
           </div>
+          <div>
+            <label>次数 (1-50)</label>
+            <input
+              type="number"
+              min="1"
+              max="50"
+              value={gen.count ?? 1}
+              onChange={(e) => setGen({ ...gen, count: e.target.value })}
+            />
+          </div>
         </div>
 
         {onlineSessions.length === 0 && (
@@ -135,30 +144,18 @@ export default function StudioTab({
           </div>
         )}
 
-        {runningGenJob ? (
-          <button
-            className="btn btn-danger"
-            style={{ width: '100%' }}
-            type="button"
-            disabled={isPending(`job:cancel:${runningGenJob.id}`)}
-            onClick={() => onCancelJob(runningGenJob.id)}
-          >
-            {isPending(`job:cancel:${runningGenJob.id}`) ? '取消中...' : '取消当前生成任务'}
-          </button>
-        ) : (
-          <button
-            className="btn btn-primary"
-            style={{ width: '100%' }}
-            type="submit"
-            disabled={isPending('job:generate') || !selectedKey}
-          >
-            {isPending('job:generate')
-              ? '提交中...'
-              : selectedKey
-                ? `开始生成（${selectedKey}）`
-                : '请先选择执行会话'}
-          </button>
-        )}
+        <button
+          className="btn btn-primary"
+          style={{ width: '100%' }}
+          type="submit"
+          disabled={isPending('job:generate') || !selectedKey}
+        >
+          {isPending('job:generate')
+            ? '提交中...'
+            : selectedKey
+              ? `开始生成${Number(gen.count) > 1 ? ` ×${Math.min(50, Number(gen.count))}` : ''}（${selectedKey}）`
+              : '请先选择执行会话'}
+        </button>
       </form>
 
       <div className="card">
