@@ -356,6 +356,21 @@ func (tm *TunnelManager) HandleAgentEvent(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (tm *TunnelManager) SendControlLine(key, line string) error {
+	tm.mu.RLock()
+	ctrl, ok := tm.ctrls[key]
+	tm.mu.RUnlock()
+	if !ok {
+		return errors.New("agent not connected")
+	}
+	select {
+	case ctrl.sendCh <- line:
+		return nil
+	case <-time.After(3 * time.Second):
+		return errors.New("agent control channel busy")
+	}
+}
+
 func (tm *TunnelManager) RegisterCmdHandler(cmdID string, fn func(AgentEvent)) {
 	tm.mu.Lock()
 	tm.cmdHandlers[cmdID] = fn

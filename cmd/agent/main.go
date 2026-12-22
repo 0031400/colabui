@@ -418,6 +418,11 @@ func main() {
 			if strings.HasPrefix(line, "DIAL ") {
 				cid := strings.TrimSpace(strings.TrimPrefix(line, "DIAL "))
 				go handleDial(cid)
+			} else if strings.HasPrefix(line, "PTY ") {
+				parts := strings.Fields(strings.TrimPrefix(line, "PTY "))
+				if len(parts) >= 3 {
+					go handlePTY(parts[0], parts[1], parts[2])
+				}
 			} else if strings.HasPrefix(line, "CMD ") {
 				parts := strings.SplitN(strings.TrimPrefix(line, "CMD "), " ", 2)
 				if len(parts) == 2 {

@@ -405,6 +405,14 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
+	mux.HandleFunc("GET /api/accounts/{name}/sessions/{sid}/shell/ws", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		handleBrowserPTYWS(tunnels, w, r)
+	}))
+
+	mux.HandleFunc("GET /api/agent/pty/{id}", func(w http.ResponseWriter, r *http.Request) {
+		handleAgentPTYWS(tunnels, w, r)
+	})
+
 	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/shell/exec", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("name") + "/" + r.PathValue("sid")
 		var req struct {

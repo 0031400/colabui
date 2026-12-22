@@ -8,11 +8,29 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 )
+
+var ansiCleanRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\[[0-9]{1,3}(?:;[0-9]{1,3})*m`)
+
+func cleanLogText(raw string) string {
+	// Normalize \r overwrites (tqdm progress bars) line by line
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(raw, "\n")
+	out := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		if idx := strings.LastIndexByte(ln, '\r'); idx >= 0 {
+			ln = ln[idx+1:]
+		}
+		ln = ansiCleanRe.ReplaceAllString(ln, "")
+		out = append(out, ln)
+	}
+	return strings.TrimRight(strings.Join(out, "\n"), "\n")
+}
 
 const (
 	shellMarker    = "__COLABUI_CWD_MARKER__:"
@@ -128,7 +146,7 @@ func runTailLog(cmdID string, p CommandPayload) {
 		})
 		return
 	}
-	all := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	all := strings.Split(cleanLogText(string(data)), "\n")
 	if len(all) > lines {
 		all = all[len(all)-lines:]
 	}

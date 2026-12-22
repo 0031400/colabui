@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import '@xterm/xterm/css/xterm.css'
 import { api, fmtBytes } from '../api'
 
 const QUICK_PATHS = [
@@ -11,36 +14,56 @@ const QUICK_PATHS = [
   { label: 'workflows', path: '/content/ComfyUI/user/default/workflows' },
 ]
 
-const QUICK_CMDS = [
-  'ls -la',
-  'nvidia-smi',
-  'df -h /content',
-  'ps -ef | grep -E "python|colab-agent" | grep -v grep',
-  'tail -n 30 /tmp/comfyui.log',
-]
+// Strip real ANSI escapes and bare "[32m"/"[0m" codes + normalize tqdm \r overwrites
+function cleanAnsi(raw: string): string {
+  if (!raw) return ''
+  return raw
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => {
+      const idx = line.lastIndexOf('\r')
+      if (idx >= 0) line = line.slice(idx + 1)
+      return line
+        .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+        .replace(/\x1b\][^\x07]*\x07/g, '')
+        .replace(/\[[0-9]{1,3}(?:;[0-9]{1,3})*m/g, '')
+    })
+    .join('\n')
+}
+
+function colorizeLogLine(line: string, key: string | number) {
+  let color = 'inherit'
+  if (line.includes('[ERROR]') || line.includes('Traceback') || line.includes('Exception')) {
+    color = '#fca5a5'
+  } else if (line.includes('[WARNING]') || line.includes('WARNING')) {
+    color = '#fcd34d'
+  } else if (line.includes('[INFO]')) {
+    color = '#86efac'
+  }
+  return <div key={key} style={{ color }}>{line || '\u00A0'}</div>
+}
 
 export default function SessionToolsModal({ session, onClose }) {
   const { account, sid, initialTab = 'logs' } = session || {}
   const [tab, setTab] = useState(initialTab)
 
   // Logs state
-  const [logSource, setLogSource] = useState('all') // all | server | comfyui | agent
+  const [logSource, setLogSource] = useState('all')
   const [liveRefresh, setLiveRefresh] = useState(true)
   const [autoScroll, setAutoScroll] = useState(true)
   const [serverLogs, setServerLogs] = useState([])
   const [remoteLogText, setRemoteLogText] = useState('')
   const [logLoading, setLogLoading] = useState(false)
   const [logErr, setLogErr] = useState('')
-  const logBoxRef = useRef(null)
+  const logBoxRef = useRef<HTMLDivElement | null>(null)
 
-  // WebShell state
-  const [cwd, setCwd] = useState('/content')
-  const [cmdInput, setCmdInput] = useState('')
-  const [shellBusy, setShellBusy] = useState(false)
-  const [shellHistory, setShellHistory] = useState([])
-  const [cmdHistory, setCmdHistory] = useState([])
-  const [histIdx, setHistIdx] = useState(-1)
-  const shellEndRef = useRef(null)
+  // Interactive PTY WebShell state
+  const termWrapRef = useRef<HTMLDivElement | null>(null)
+  const termRef = useRef<Terminal | null>(null)
+  const wsRef = useRef<WebSocket | null>(null)
+  const fitRef = useRef<FitAddon | null>(null)
+  const [ptyStatus, setPtyStatus] = useState<'idle' | 'connecting' | 'connected' | 'closed'>('idle')
+  const [ptyNonce, setPtyNonce] = useState(0)
 
   // File Manager state
   const [fsPath, setFsPath] = useState('/content')
@@ -49,8 +72,8 @@ export default function SessionToolsModal({ session, onClose }) {
   const [fsLoading, setFsLoading] = useState(false)
   const [fsErr, setFsErr] = useState('')
   const [fsBusy, setFsBusy] = useState('')
-  const [editFile, setEditFile] = useState(null) // { path, content, truncated }
-  const uploadInputRef = useRef(null)
+  const [editFile, setEditFile] = useState(null)
+  const uploadInputRef = useRef<HTMLInputElement | null>(null)
 
   const base = `/api/accounts/${encodeURIComponent(account)}/sessions/${encodeURIComponent(sid)}`
 
@@ -61,7 +84,7 @@ export default function SessionToolsModal({ session, onClose }) {
     try {
       const res = await api(`${base}/logs?source=${encodeURIComponent(logSource)}&limit=300`)
       setServerLogs(Array.isArray(res?.entries) ? res.entries : [])
-      setRemoteLogText(typeof res?.remote_content === 'string' ? res.remote_content : '')
+      setRemoteLogText(typeof res?.remote_content === 'string' ? cleanAnsi(res.remote_content) : '')
     } catch (err) {
       setLogErr(err.message)
     } finally {
@@ -83,11 +106,88 @@ export default function SessionToolsModal({ session, onClose }) {
     }
   }, [tab, autoScroll, serverLogs, remoteLogText])
 
+  // Real interactive xterm.js PTY WebSocket lifecycle
   useEffect(() => {
-    if (tab === 'shell' && shellEndRef.current) {
-      shellEndRef.current.scrollIntoView({ behavior: 'smooth' })
+    if (tab !== 'shell' || !termWrapRef.current) return
+
+    const term = new Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      theme: {
+        background: '#141414',
+        foreground: '#e5e7eb',
+        cursor: '#4ade80',
+      },
+      convertEol: false,
+      scrollback: 5000,
+    })
+    const fitAddon = new FitAddon()
+    term.loadAddon(fitAddon)
+    term.open(termWrapRef.current)
+    fitAddon.fit()
+    term.focus()
+
+    termRef.current = term
+    fitRef.current = fitAddon
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const wsUrl = `${proto}//${window.location.host}${base}/shell/ws?cols=${term.cols}&rows=${term.rows}`
+    setPtyStatus('connecting')
+    term.writeln(`\x1b[90m正在连接 ${account}/${sid} 交互式终端...\x1b[0m`)
+
+    const ws = new WebSocket(wsUrl)
+    ws.binaryType = 'arraybuffer'
+    wsRef.current = ws
+
+    ws.onopen = () => {
+      setPtyStatus('connected')
+      term.focus()
     }
-  }, [tab, shellHistory])
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        term.write(new Uint8Array(ev.data))
+      } else {
+        term.write(String(ev.data))
+      }
+    }
+    ws.onerror = () => {
+      setPtyStatus('closed')
+      term.writeln('\r\n\x1b[31m[WebSocket 连接出错]\x1b[0m')
+    }
+    ws.onclose = () => {
+      setPtyStatus('closed')
+      term.writeln('\r\n\x1b[90m[终端连接已关闭]\x1b[0m')
+    }
+
+    const onDataDisp = term.onData((data) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(data)
+      }
+    })
+    const onResize = () => {
+      try {
+        fitAddon.fit()
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
+        }
+      } catch {}
+    }
+    window.addEventListener('resize', onResize)
+    const ro = new ResizeObserver(onResize)
+    ro.observe(termWrapRef.current)
+
+    return () => {
+      window.removeEventListener('resize', onResize)
+      ro.disconnect()
+      onDataDisp.dispose()
+      try { ws.close() } catch {}
+      term.dispose()
+      termRef.current = null
+      wsRef.current = null
+      fitRef.current = null
+    }
+  }, [tab, ptyNonce, account, sid, base])
 
   async function onClearLogs() {
     if (!confirm('确认清空该会话的服务端日志记录？')) return
@@ -96,41 +196,6 @@ export default function SessionToolsModal({ session, onClose }) {
       setServerLogs([])
     } catch (err) {
       setLogErr(err.message)
-    }
-  }
-
-  async function runShell(rawCmd?: string) {
-    const cmd = (rawCmd ?? cmdInput).trim()
-    if (!cmd || shellBusy) return
-    setShellBusy(true)
-    setCmdInput('')
-    setCmdHistory((prev) => [cmd, ...prev.slice(0, 49)])
-    setHistIdx(-1)
-    try {
-      const res = await api(`${base}/shell/exec`, {
-        method: 'POST',
-        body: JSON.stringify({ cmd, cwd }),
-      })
-      const nextCwd = res?.cwd || cwd
-      setCwd(nextCwd)
-      setShellHistory((prev) => [
-        ...prev,
-        {
-          id: Date.now() + Math.random(),
-          cwd,
-          cmd,
-          stdout: res?.stdout || '',
-          stderr: res?.stderr || '',
-          exit_code: res?.exit_code ?? 0,
-        },
-      ])
-    } catch (err) {
-      setShellHistory((prev) => [
-        ...prev,
-        { id: Date.now() + Math.random(), cwd, cmd, stdout: '', stderr: err.message, exit_code: -1 },
-      ])
-    } finally {
-      setShellBusy(false)
     }
   }
 
@@ -249,11 +314,13 @@ export default function SessionToolsModal({ session, onClose }) {
     }
   }
 
+  const remoteLines = remoteLogText ? remoteLogText.split('\n') : []
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
         className="modal"
-        style={{ width: 'min(1040px, 95vw)', maxWidth: 1040, height: 'min(82vh, 780px)', display: 'flex', flexDirection: 'column', gap: 12 }}
+        style={{ width: 'min(1080px, 96vw)', maxWidth: 1080, height: 'min(84vh, 800px)', display: 'flex', flexDirection: 'column', gap: 12 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -325,7 +392,7 @@ export default function SessionToolsModal({ session, onClose }) {
                   <div style={{ color: '#94a3b8' }}>暂无服务端会话日志</div>
                 ) : (
                   serverLogs.map((e, i) => (
-                    <div key={i}>
+                    <div key={`s-${i}`}>
                       <span style={{ color: '#94a3b8' }}>{e.ts}</span>{' '}
                       <span style={{ color: '#60a5fa' }}>[{e.source}]</span>{' '}
                       <span>{e.line}</span>
@@ -334,12 +401,14 @@ export default function SessionToolsModal({ session, onClose }) {
                 )
               )}
               {(logSource === 'comfyui' || logSource === 'agent') && (
-                remoteLogText ? remoteLogText : <div style={{ color: '#94a3b8' }}>日志文件为空或暂不存在</div>
+                remoteLines.length > 0
+                  ? remoteLines.map((ln, i) => colorizeLogLine(ln, `r-${i}`))
+                  : <div style={{ color: '#94a3b8' }}>日志文件为空或暂不存在</div>
               )}
-              {logSource === 'all' && remoteLogText && (
+              {logSource === 'all' && remoteLines.length > 0 && (
                 <>
                   <div style={{ color: '#fbbf24', marginTop: 12, marginBottom: 4 }}>--- ComfyUI 最近日志 (/tmp/comfyui.log) ---</div>
-                  <div>{remoteLogText}</div>
+                  {remoteLines.map((ln, i) => colorizeLogLine(ln, `ar-${i}`))}
                 </>
               )}
             </div>
@@ -348,84 +417,29 @@ export default function SessionToolsModal({ session, onClose }) {
 
         {tab === 'shell' && (
           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-              {QUICK_CMDS.map((c) => (
-                <button key={c} className="btn btn-sm" disabled={shellBusy} onClick={() => runShell(c)}>
-                  {c}
-                </button>
-              ))}
-              <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setShellHistory([])}>清屏</button>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--muted)' }}>
+                <span className={`badge ${ptyStatus === 'connected' ? 'badge-green' : ptyStatus === 'connecting' ? 'badge-amber' : ''}`}>
+                  {ptyStatus === 'connected' ? '交互式 PTY 已连接' : ptyStatus === 'connecting' ? '连接中...' : '已断开'}
+                </span>
+                <span>支持 vim / top / htop / Ctrl+C / Tab 补全 / 方向键</span>
+              </div>
+              <button className="btn btn-sm" onClick={() => setPtyNonce((n) => n + 1)}>
+                重新连接
+              </button>
             </div>
             <div
+              ref={termWrapRef}
+              onClick={() => termRef.current?.focus()}
               style={{
                 flex: 1,
                 minHeight: 0,
-                overflow: 'auto',
-                background: 'var(--log-bg)',
-                color: 'var(--log-text)',
+                background: '#141414',
                 borderRadius: 10,
-                padding: 12,
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-                fontSize: 12.5,
-                lineHeight: 1.5,
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-all',
+                padding: 8,
+                overflow: 'hidden',
               }}
-            >
-              <div style={{ color: '#94a3b8', marginBottom: 8 }}>
-                通过 Go Agent 隧道执行 bash 命令（单条超时 60s，支持 cd 切换目录与 ↑/↓ 历史命令）。
-              </div>
-              {shellHistory.map((h) => (
-                <div key={h.id} style={{ marginBottom: 10 }}>
-                  <div>
-                    <span style={{ color: '#4ade80' }}>root@{account}/{sid}:{h.cwd}$</span>{' '}
-                    <span style={{ color: '#f8fafc', fontWeight: 600 }}>{h.cmd}</span>
-                  </div>
-                  {h.stdout && <div>{h.stdout}</div>}
-                  {h.stderr && <div style={{ color: '#f87171' }}>{h.stderr}</div>}
-                  {h.exit_code !== 0 && (
-                    <div style={{ color: '#fbbf24', fontSize: 11 }}>[exit {h.exit_code}]</div>
-                  )}
-                </div>
-              ))}
-              {shellBusy && <div style={{ color: '#60a5fa' }}>执行中...</div>}
-              <div ref={shellEndRef} />
-            </div>
-            <form
-              style={{ display: 'flex', gap: 8, alignItems: 'center' }}
-              onSubmit={(e) => {
-                e.preventDefault()
-                runShell()
-              }}
-            >
-              <span style={{ fontFamily: 'monospace', fontSize: 12, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
-                {cwd}$
-              </span>
-              <input
-                value={cmdInput}
-                disabled={shellBusy}
-                onChange={(e) => setCmdInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowUp' && cmdHistory.length > 0) {
-                    e.preventDefault()
-                    const ni = Math.min(cmdHistory.length - 1, histIdx + 1)
-                    setHistIdx(ni)
-                    setCmdInput(cmdHistory[ni])
-                  } else if (e.key === 'ArrowDown') {
-                    e.preventDefault()
-                    const ni = histIdx - 1
-                    setHistIdx(ni)
-                    setCmdInput(ni >= 0 ? cmdHistory[ni] : '')
-                  }
-                }}
-                placeholder="输入 shell 命令后按回车..."
-                style={{ fontFamily: 'monospace', fontSize: 13 }}
-                autoFocus
-              />
-              <button type="submit" className="btn btn-sm btn-primary" disabled={shellBusy || !cmdInput.trim()}>
-                {shellBusy ? '执行中...' : '执行'}
-              </button>
-            </form>
+            />
           </div>
         )}
 
