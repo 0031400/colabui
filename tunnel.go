@@ -83,6 +83,7 @@ type TunnelManager struct {
 	waiters     map[string]chan net.Conn    // cid -> waiting DialContext
 	cmdHandlers map[string]func(AgentEvent) // cmdID -> event callback
 	cmdOwners   map[string]string           // cmdID -> key (acc/sid)
+	transports  map[string]*http.Transport  // key -> shared HTTP/1.1 keep-alive pool
 }
 
 var (
@@ -99,6 +100,7 @@ func NewTunnelManager(baseDir string) *TunnelManager {
 		waiters:     make(map[string]chan net.Conn),
 		cmdHandlers: make(map[string]func(AgentEvent)),
 		cmdOwners:   make(map[string]string),
+		transports:  make(map[string]*http.Transport),
 	}
 	tm.load()
 	return tm
@@ -643,6 +645,31 @@ func (tm *TunnelManager) IsConnected(key string) bool {
 	return ok
 }
 
+func (tm *TunnelManager) getTransport(key string) *http.Transport {
+	tm.mu.RLock()
+	tr := tm.transports[key]
+	tm.mu.RUnlock()
+	if tr != nil {
+		return tr
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if tr = tm.transports[key]; tr != nil {
+		return tr
+	}
+	tr = &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return tm.Dial(ctx, key)
+		},
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 16,
+		MaxConnsPerHost:     16,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	tm.transports[key] = tr
+	return tr
+}
+
 func (tm *TunnelManager) ProxyTo(w http.ResponseWriter, r *http.Request, acc, sid, stripPrefix string) {
 	key := acc + "/" + sid
 	if !tm.IsProxyEnabled(key) || !tm.IsConnected(key) {
@@ -704,13 +731,7 @@ func (tm *TunnelManager) ProxyTo(w http.ResponseWriter, r *http.Request, acc, si
 				}
 			}
 		},
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return tm.Dial(ctx, key)
-			},
-			MaxIdleConns:    32,
-			IdleConnTimeout: 60 * time.Second,
-		},
+		Transport: tm.getTransport(key),
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
 			http.Error(rw, "ComfyUI 代理错误: "+err.Error(), http.StatusBadGateway)
 		},
