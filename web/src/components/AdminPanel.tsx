@@ -31,6 +31,7 @@ export default function AdminPanel({
   const [colabOAuthUrl, setColabOAuthUrl] = useState('')
   const [colabOAuthCode, setColabOAuthCode] = useState('')
   const [colabOAuthErr, setColabOAuthErr] = useState('')
+  const [authStatus, setAuthStatus] = useState<any>(null)
 
   const [pendingActions, setPendingActions] = useState<Record<string, boolean>>({})
   const pendingRef = useRef<Record<string, boolean>>({})
@@ -66,11 +67,12 @@ export default function AdminPanel({
   }, [runAction])
 
   const loadAll = useCallback(async () => {
-    const [accRes, mRes, qRes, jRes] = await Promise.all([
+    const [accRes, mRes, qRes, jRes, stRes] = await Promise.all([
       api('/api/admin/accounts').catch(() => ({ accounts: [] })),
       api('/api/admin/drive/models').catch(() => ({})),
       api('/api/admin/drive/quota').catch(() => null),
       api('/api/admin/jobs').catch(() => []),
+      api('/api/admin/auth-status').catch(() => null),
     ])
     const accList = accRes?.accounts || []
     setAccounts(accList)
@@ -93,6 +95,7 @@ export default function AdminPanel({
     if (mRes) setModels(mRes)
     if (qRes) setQuota(qRes)
     if (Array.isArray(jRes)) setJobs(jRes)
+    if (stRes) setAuthStatus(stRes)
   }, [])
 
   useEffect(() => {
@@ -299,7 +302,19 @@ export default function AdminPanel({
       <main className="container" style={{ maxWidth: 1400, margin: '0 auto', padding: '20px 16px' }}>
         <div className="card" style={{ marginBottom: 16 }}>
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
-            <h3 style={{ margin: 0 }}>主 Drive 与管理员 Colab</h3>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <h3 style={{ margin: 0 }}>主 Drive 与管理员 Colab</h3>
+              {authStatus?.master_drive && (
+                <span className={`badge ${authStatus.master_drive.authorized ? 'badge-green' : 'badge-red'}`}>
+                  主 Drive：{authStatus.master_drive.authorized ? (authStatus.master_drive.email || '已授权') : '未授权'}
+                </span>
+              )}
+              {authStatus?.master_colab && (
+                <span className={`badge ${authStatus.master_colab.authorized ? 'badge-green' : 'badge-red'}`}>
+                  管理员 Colab：{authStatus.master_colab.authorized ? (authStatus.master_colab.email || authStatus.master_colab.account || '已授权') : '未授权'}
+                </span>
+              )}
+            </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <a className="btn btn-sm" href="/auth/google/bind-master-drive" style={{ textDecoration: 'none' }}>
                 授权主 Drive

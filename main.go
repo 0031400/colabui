@@ -1530,6 +1530,33 @@ func main() {
 		writeJSON(w, http.StatusOK, j)
 	}))
 
+	mux.HandleFunc("GET /api/admin/auth-status", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
+		driveOK := false
+		driveEmail := ""
+		if q, err := drive.Quota(r.Context(), false); err == nil && len(q) > 0 {
+			driveOK = true
+			var qr struct {
+				Email string `json:"email"`
+			}
+			if json.Unmarshal(q, &qr) == nil {
+				driveEmail = qr.Email
+			}
+		}
+		acc := auth.Config().ActiveAccount
+		if acc == "" {
+			acc = "acc1"
+		}
+		colabOK := colab.hasAccountToken(acc)
+		colabEmail := ""
+		if tok, err := colab.loadAccountToken(acc); err == nil && tok != nil {
+			colabEmail = tok.Email
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"master_drive": map[string]any{"authorized": driveOK, "email": driveEmail},
+			"master_colab": map[string]any{"authorized": colabOK, "account": acc, "email": colabEmail},
+		})
+	}))
+
 	mux.HandleFunc("POST /api/admin/colab/oauth/start", auth.RequireLocalAdmin(func(w http.ResponseWriter, r *http.Request) {
 		acc := auth.Config().ActiveAccount
 		if acc == "" {

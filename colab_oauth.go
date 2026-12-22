@@ -48,6 +48,9 @@ type pendingOAuth struct {
 }
 
 func (c *ColabManager) tokenFilePath(acc string) string {
+	if acc == "acc1" || acc == "master" {
+		return filepath.Join(c.baseDir, "data", "master_colab_token.json")
+	}
 	return filepath.Join(c.baseDir, "accounts", acc, "colab_token.json")
 }
 

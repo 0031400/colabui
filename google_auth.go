@@ -323,12 +323,8 @@ func (g *GoogleAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Reques
 
 	// Mode 3: Admin re-authorization of Master Drive (acc1/drive_token.json)
 	if pend.mode == "bind_master_drive" {
-		if _, ok := g.auth.CurrentUser(r); !ok {
-			writeAuthErrorHTML(w, http.StatusUnauthorized, "登录态已过期", "请重新登录后再授权主仓 Drive。")
-			return
-		}
-		if u, isGoogle := g.auth.CurrentGoogleUser(r); isGoogle && u.Role != "admin" {
-			writeAuthErrorHTML(w, http.StatusForbidden, "仅管理员可操作", "无权修改主仓 Drive 凭据。")
+		if _, ok := g.auth.CurrentLocalAdmin(r); !ok {
+			writeAuthErrorHTML(w, http.StatusUnauthorized, "登录态已过期", "请先登录 /admin 后再授权内置主 Drive。")
 			return
 		}
 		if tokResp.RefreshToken == "" {
