@@ -23,6 +23,7 @@ export default function SyncTab({
   onClearSyncTasks,
   isPending,
 }) {
+  const [syncSubTab, setSyncSubTab] = useState('models') // 'models' | 'workflows' | 'plugins'
   const [driveWorkflows, setDriveWorkflows] = useState([])
   const [driveWfLoading, setDriveWfLoading] = useState(false)
   const [sessionWorkflows, setSessionWorkflows] = useState([])
@@ -225,6 +226,45 @@ export default function SyncTab({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+        <div className="pill-bar" style={{ marginBottom: 0 }}>
+          <button
+            className={`pill ${syncSubTab === 'models' ? 'active' : ''}`}
+            onClick={() => setSyncSubTab('models')}
+          >
+            模型同步 ({allModels.length})
+          </button>
+          <button
+            className={`pill ${syncSubTab === 'workflows' ? 'active' : ''}`}
+            onClick={() => setSyncSubTab('workflows')}
+          >
+            工作流同步 ({driveWorkflows.length})
+          </button>
+          <button
+            className={`pill ${syncSubTab === 'plugins' ? 'active' : ''}`}
+            onClick={() => setSyncSubTab('plugins')}
+          >
+            插件同步 ({drivePlugins.length})
+          </button>
+        </div>
+
+        <select
+          style={{ minWidth: 230, maxWidth: 340, padding: '6px 10px' }}
+          value={syncSessionKey}
+          onChange={(e) => {
+            setSyncSessionKey(e.target.value)
+            loadSessionModels(e.target.value)
+          }}
+        >
+          {onlineSessions.length === 0 && <option value="">暂无在线会话 (请先在账号列表创建)</option>}
+          {onlineSessions.map((o) => (
+            <option key={o.key} value={o.key}>{o.label}</option>
+          ))}
+        </select>
+      </div>
+
+      {syncSubTab === 'models' && (
+      <>
       <div className="pill-bar" style={{ marginBottom: 0 }}>
         <button className={`pill ${syncCat === 'all' ? 'active' : ''}`} onClick={() => setSyncCat('all')}>
           全部分类
@@ -494,7 +534,10 @@ export default function SyncTab({
           </div>
         )}
       </div>
+      </>
+      )}
 
+      {syncSubTab === 'workflows' && (
       <div className="grid-2">
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
@@ -611,7 +654,9 @@ export default function SyncTab({
           )}
         </div>
       </div>
+      )}
 
+      {syncSubTab === 'plugins' && (
       <div className="grid-2">
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
@@ -736,6 +781,7 @@ export default function SyncTab({
           )}
         </div>
       </div>
+      )}
     </div>
   )
 }
