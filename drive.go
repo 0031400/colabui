@@ -330,6 +330,51 @@ func (d *DriveManager) WorkflowUploadTarget(ctx context.Context, relPath string)
 	return &out, nil
 }
 
+type PluginFileEntry struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	SizeBytes    int64  `json:"size_bytes"`
+	ModifiedTime string `json:"modified_time"`
+}
+
+type PluginListResp struct {
+	AccessToken string            `json:"access_token"`
+	RootID      string            `json:"root_id"`
+	Files       []PluginFileEntry `json:"files"`
+}
+
+func (d *DriveManager) ListPluginsForAgent(ctx context.Context) (*PluginListResp, error) {
+	c, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	b, err := d.runDriveAPI(c, "plugins_list")
+	if err != nil {
+		return nil, err
+	}
+	var out PluginListResp
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (d *DriveManager) PluginUploadTarget(ctx context.Context, name string) (*WorkflowTargetResp, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") || !strings.HasSuffix(strings.ToLower(name), ".zip") {
+		return nil, errors.New("非法插件文件名")
+	}
+	c, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	b, err := d.runDriveAPI(c, "plugin_target", name)
+	if err != nil {
+		return nil, err
+	}
+	var out WorkflowTargetResp
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 type ModelTargetResp struct {
 	AccessToken string `json:"access_token"`
 	FolderID    string `json:"folder_id"`

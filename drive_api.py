@@ -289,6 +289,59 @@ def cmd_workflow_target(rel_path: str):
     }))
 
 
+def cmd_plugins_list():
+    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+    if not creds.valid and creds.refresh_token:
+        creds.refresh(Request())
+        TOKEN_FILE.write_text(creds.to_json())
+    svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+    ai_id = ensure_folder(svc, "root", "AI_Studio")
+    pl_id = ensure_folder(svc, ai_id, "custom_nodes")
+    children = svc.files().list(
+        q=f"'{pl_id}' in parents and mimeType != '{FOLDER_MIME}' and trashed = false",
+        fields="files(id, name, size, modifiedTime)",
+        pageSize=200,
+    ).execute().get("files", [])
+    items = []
+    for f in sorted(children, key=lambda x: x.get("name", "").lower()):
+        name = f.get("name", "")
+        if not name or name.startswith(".") or not name.lower().endswith(".zip"):
+            continue
+        items.append({
+            "id": f["id"],
+            "name": name,
+            "size_bytes": int(f.get("size", 0)),
+            "modified_time": f.get("modifiedTime", ""),
+        })
+    print(json.dumps({
+        "access_token": creds.token,
+        "root_id": pl_id,
+        "files": items,
+    }))
+
+
+def cmd_plugin_target(filename: str):
+    fname = filename.strip()
+    if not fname or "/" in fname or "\\" in fname or ".." in fname or not fname.lower().endswith(".zip"):
+        raise SystemExit("非法插件文件名")
+    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+    if not creds.valid and creds.refresh_token:
+        creds.refresh(Request())
+        TOKEN_FILE.write_text(creds.to_json())
+    svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+    ai_id = ensure_folder(svc, "root", "AI_Studio")
+    pl_id = ensure_folder(svc, ai_id, "custom_nodes")
+    safe_name = fname.replace("'", "\\'")
+    q = f"name = '{safe_name}' and '{pl_id}' in parents and mimeType != '{FOLDER_MIME}' and trashed = false"
+    existing = svc.files().list(q=q, fields="files(id, name)", pageSize=5).execute().get("files", [])
+    print(json.dumps({
+        "access_token": creds.token,
+        "folder_id": pl_id,
+        "file_id": existing[0]["id"] if existing else "",
+        "name": fname,
+    }))
+
+
 def cmd_model_target(category: str, filename: str):
     if category not in MODEL_CATS:
         raise SystemExit(f"不支持的模型分类: {category}")
@@ -373,7 +426,11 @@ if __name__ == "__main__":
         cmd_workflows_list()
     elif cmd == "workflow_target" and len(sys.argv) >= 3:
         cmd_workflow_target(sys.argv[2])
+    elif cmd == "plugins_list":
+        cmd_plugins_list()
+    elif cmd == "plugin_target" and len(sys.argv) >= 3:
+        cmd_plugin_target(sys.argv[2])
     elif cmd == "model_target" and len(sys.argv) >= 4:
         cmd_model_target(sys.argv[2], sys.argv[3])
     else:
-        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download|token|output_folder|workflows_list|workflow_target|model_target ...")
+        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download|token|output_folder|workflows_list|workflow_target|plugins_list|plugin_target|model_target ...")

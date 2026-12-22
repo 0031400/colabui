@@ -247,6 +247,37 @@ func main() {
 		}
 		writeJSON(w, http.StatusOK, res)
 	})
+	mux.HandleFunc("GET /api/agent/plugins/list", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		res, err := drive.ListPluginsForAgent(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+	mux.HandleFunc("POST /api/agent/plugins/upload-target", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		res, err := drive.PluginUploadTarget(r.Context(), req.Name)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
 	mux.HandleFunc("POST /api/agent/models/upload-target", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -668,6 +699,70 @@ func main() {
 		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
 			"action":         "archive_workflows",
 			"workflow_files": req.Files,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": ev.Data})
+	}))
+
+	// Custom node (plugin) zip management & sync routes
+	mux.HandleFunc("GET /api/drive/plugins", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		res, err := drive.ListPluginsForAgent(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"files": res.Files})
+	}))
+
+	mux.HandleFunc("GET /api/sync/session/{acc}/{sid}/plugins", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("acc") + "/" + r.PathValue("sid")
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{"action": "list_plugins"})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, ev.Data)
+	}))
+
+	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/plugins/pull", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("acc") + "/" + r.PathValue("sid")
+		var req struct {
+			Files       []string `json:"files"`
+			Overwrite   bool     `json:"overwrite"`
+			InstallDeps bool     `json:"install_deps"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action":       "pull_plugins",
+			"plugin_files": req.Files,
+			"overwrite":    req.Overwrite,
+			"install_deps": req.InstallDeps,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": ev.Data})
+	}))
+
+	mux.HandleFunc("POST /api/sync/session/{acc}/{sid}/plugins/archive", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("acc") + "/" + r.PathValue("sid")
+		var req struct {
+			Files []string `json:"files"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+		defer cancel()
+		ev, err := tunnels.RunAgentRPC(ctx, key, map[string]any{
+			"action":       "archive_plugins",
+			"plugin_files": req.Files,
 		})
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})

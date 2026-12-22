@@ -30,6 +30,14 @@ export default function SyncTab({
   const [wfBusy, setWfBusy] = useState('')
   const [wfErr, setWfErr] = useState('')
 
+  const [drivePlugins, setDrivePlugins] = useState([])
+  const [drivePlLoading, setDrivePlLoading] = useState(false)
+  const [sessionPlugins, setSessionPlugins] = useState([])
+  const [sessionPlLoading, setSessionPlLoading] = useState(false)
+  const [plBusy, setPlBusy] = useState('')
+  const [plErr, setPlErr] = useState('')
+  const [plInstallDeps, setPlInstallDeps] = useState(true)
+
   const loadDriveWorkflows = useCallback(async () => {
     setDriveWfLoading(true)
     setWfErr('')
@@ -62,13 +70,88 @@ export default function SyncTab({
     }
   }, [])
 
+  const loadDrivePlugins = useCallback(async () => {
+    setDrivePlLoading(true)
+    setPlErr('')
+    try {
+      const res = await api('/api/drive/plugins')
+      setDrivePlugins(Array.isArray(res?.files) ? res.files : [])
+    } catch (err) {
+      setPlErr(err.message)
+    } finally {
+      setDrivePlLoading(false)
+    }
+  }, [])
+
+  const loadSessionPlugins = useCallback(async (key) => {
+    if (!key) {
+      setSessionPlugins([])
+      return
+    }
+    const [acc, sid] = key.split('/')
+    setSessionPlLoading(true)
+    setPlErr('')
+    try {
+      const res = await api(`/api/sync/session/${encodeURIComponent(acc)}/${encodeURIComponent(sid)}/plugins`)
+      setSessionPlugins(Array.isArray(res?.plugins) ? res.plugins : [])
+    } catch (err) {
+      setSessionPlugins([])
+      setPlErr(err.message)
+    } finally {
+      setSessionPlLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     loadDriveWorkflows()
-  }, [loadDriveWorkflows])
+    loadDrivePlugins()
+  }, [loadDriveWorkflows, loadDrivePlugins])
 
   useEffect(() => {
     loadSessionWorkflows(syncSessionKey)
-  }, [syncSessionKey, loadSessionWorkflows])
+    loadSessionPlugins(syncSessionKey)
+  }, [syncSessionKey, loadSessionWorkflows, loadSessionPlugins])
+
+  async function onPullPlugins(files = null, overwrite = true) {
+    if (!syncSessionKey) return
+    const [acc, sid] = syncSessionKey.split('/')
+    setPlBusy(files ? `正在拉取并解压 ${files[0]}...` : '正在从主盘拉取全部插件...')
+    setPlErr('')
+    try {
+      const res = await api(`/api/sync/session/${encodeURIComponent(acc)}/${encodeURIComponent(sid)}/plugins/pull`, {
+        method: 'POST',
+        body: JSON.stringify({ files: files || [], overwrite, install_deps: plInstallDeps }),
+      })
+      const pulled = res?.data?.pulled ?? 0
+      const skipped = res?.data?.skipped ?? 0
+      await loadSessionPlugins(syncSessionKey)
+      alert(`插件拉取完成：解压 ${pulled} 个${skipped > 0 ? `，跳过已存在 ${skipped} 个` : ''}（如新增节点，请重启 ComfyUI 生效）`)
+    } catch (err) {
+      setPlErr(err.message)
+    } finally {
+      setPlBusy('')
+    }
+  }
+
+  async function onArchivePlugins(files = null) {
+    if (!syncSessionKey) return
+    const [acc, sid] = syncSessionKey.split('/')
+    setPlBusy(files ? `正在打包存档 ${files[0]} 到主盘...` : '正在打包存档全部会话插件到主盘...')
+    setPlErr('')
+    try {
+      const res = await api(`/api/sync/session/${encodeURIComponent(acc)}/${encodeURIComponent(sid)}/plugins/archive`, {
+        method: 'POST',
+        body: JSON.stringify({ files: files || [] }),
+      })
+      const archived = res?.data?.archived ?? 0
+      await Promise.all([loadDrivePlugins(), loadSessionPlugins(syncSessionKey)])
+      alert(`插件存档完成：已打包上传 ${archived} 个 zip 到主盘 AI_Studio/custom_nodes/`)
+    } catch (err) {
+      setPlErr(err.message)
+    } finally {
+      setPlBusy('')
+    }
+  }
 
   async function onPullWorkflows(files = null, overwrite = true) {
     if (!syncSessionKey) return
@@ -137,6 +220,8 @@ export default function SyncTab({
 
   const driveWfSet = new Set(driveWorkflows.map((f) => f.rel_path))
   const sessionWfSet = new Set(sessionWorkflows.map((f) => f.rel_path))
+  const drivePlSet = new Set(drivePlugins.map((f) => f.name.replace(/\.zip$/i, '')))
+  const sessionPlSet = new Set(sessionPlugins.map((p) => p.name))
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -518,6 +603,131 @@ export default function SyncTab({
                       onClick={() => onArchiveWorkflows([f.rel_path])}
                     >
                       {wfBusy ? '处理中...' : '← 存档到主盘'}
+                    </button>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <div className="card">
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
+            <h2 style={{ margin: 0 }}>主盘插件仓 (AI_Studio/custom_nodes)</h2>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flex: '0 0 auto', flexWrap: 'wrap' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--muted)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  style={{ width: 14, height: 14 }}
+                  checked={plInstallDeps}
+                  onChange={(e) => setPlInstallDeps(e.target.checked)}
+                />
+                安装依赖
+              </label>
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={!syncSessionKey || !!plBusy || drivePlugins.length === 0}
+                onClick={() => onPullPlugins(null, true)}
+              >
+                {plBusy ? '处理中...' : '拉取全部 →'}
+              </button>
+              <button className="btn btn-sm" disabled={drivePlLoading} onClick={loadDrivePlugins}>
+                {drivePlLoading ? '刷新中...' : '刷新'}
+              </button>
+            </div>
+          </div>
+
+          {plBusy && <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 8 }}>{plBusy}</div>}
+          {plErr && <div className="err-text" style={{ marginBottom: 8 }}>{plErr}</div>}
+
+          {drivePlLoading ? (
+            <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>正在读取主盘插件 zip...</div>
+          ) : drivePlugins.length === 0 ? (
+            <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>
+              主盘 AI_Studio/custom_nodes/ 暂无插件 zip
+            </div>
+          ) : (
+            drivePlugins.map((f) => {
+              const baseName = f.name.replace(/\.zip$/i, '')
+              const inSession = sessionPlSet.has(baseName)
+              return (
+                <div className="file-row" key={f.id || f.name}>
+                  <div className="file-info">
+                    <div className="file-name">
+                      {f.name}
+                      {inSession && <span className="badge badge-green" style={{ marginLeft: 8 }}>已在会话</span>}
+                    </div>
+                    <div className="file-sub">
+                      <span>{fmtBytes(f.size_bytes)}</span>
+                    </div>
+                  </div>
+                  <div className="file-actions">
+                    <button
+                      className="btn btn-sm btn-primary"
+                      disabled={!syncSessionKey || !!plBusy}
+                      onClick={() => onPullPlugins([f.name], true)}
+                    >
+                      {plBusy ? '处理中...' : '拉取并解压 →'}
+                    </button>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+
+        <div className="card">
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
+            <h2 style={{ margin: 0 }}>会话插件 (custom_nodes/)</h2>
+            <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={!syncSessionKey || !!plBusy || sessionPlugins.length === 0}
+                onClick={() => onArchivePlugins(null)}
+              >
+                {plBusy ? '处理中...' : '← 全部打包存档'}
+              </button>
+              <button
+                className="btn btn-sm"
+                disabled={!syncSessionKey || sessionPlLoading}
+                onClick={() => loadSessionPlugins(syncSessionKey)}
+              >
+                {sessionPlLoading ? '刷新中...' : '刷新'}
+              </button>
+            </div>
+          </div>
+
+          {!syncSessionKey ? (
+            <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>
+              请先在上方选择在线会话
+            </div>
+          ) : sessionPlLoading ? (
+            <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>正在读取会话插件目录...</div>
+          ) : sessionPlugins.length === 0 ? (
+            <div style={{ color: 'var(--muted)', fontSize: 13, padding: '16px 0', textAlign: 'center' }}>
+              当前会话 custom_nodes/ 暂无第三方插件，可从左侧「拉取并解压 →」。
+            </div>
+          ) : (
+            sessionPlugins.map((p) => {
+              const inDrive = drivePlSet.has(p.name)
+              return (
+                <div className="file-row" key={p.name}>
+                  <div className="file-info">
+                    <div className="file-name">
+                      {p.name}
+                      {inDrive && <span className="badge badge-green" style={{ marginLeft: 8 }}>已存 zip</span>}
+                      {p.has_requirements && <span className="badge" style={{ marginLeft: 6 }}>req</span>}
+                    </div>
+                  </div>
+                  <div className="file-actions">
+                    <button
+                      className="btn btn-sm btn-primary"
+                      disabled={!!plBusy}
+                      onClick={() => onArchivePlugins([p.name])}
+                    >
+                      {plBusy ? '处理中...' : '← 打包存档'}
                     </button>
                   </div>
                 </div>

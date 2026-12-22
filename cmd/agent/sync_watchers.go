@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -418,4 +419,233 @@ func workflowWatcherLoop() {
 		}
 		scanAndPushWorkflows()
 	}
+}
+
+type pluginListResp struct {
+	AccessToken string `json:"access_token"`
+	Files       []struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		SizeBytes int64  `json:"size_bytes"`
+	} `json:"files"`
+}
+
+func runListPlugins(cmdID string) {
+	items := make([]map[string]any, 0)
+	entries, err := os.ReadDir(pluginLocalRoot)
+	if err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if strings.HasPrefix(name, ".") || name == "__pycache__" {
+				continue
+			}
+			dirPath := filepath.Join(pluginLocalRoot, name)
+			_, reqErr := os.Stat(filepath.Join(dirPath, "requirements.txt"))
+			items = append(items, map[string]any{
+				"name":             name,
+				"has_requirements": reqErr == nil,
+			})
+		}
+	}
+	postEvent(cmdID, AgentEvent{Type: "done", OK: true, Data: map[string]any{"plugins": items}})
+}
+
+func pullPluginsFromDrive(ctx context.Context, selected []string, overwrite, installDeps bool) (int, int, error) {
+	if _, err := os.Stat("/content/ComfyUI"); err != nil {
+		return 0, 0, err
+	}
+	_ = os.MkdirAll(pluginLocalRoot, 0755)
+
+	u := fmt.Sprintf("%s/api/agent/plugins/list?%s", publicURL, authQuery())
+	resp, err := apiClient.Get(u)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return 0, 0, fmt.Errorf("plugins list HTTP %d", resp.StatusCode)
+	}
+	var pl pluginListResp
+	if err := json.NewDecoder(resp.Body).Decode(&pl); err != nil {
+		return 0, 0, err
+	}
+
+	filterSet := make(map[string]bool)
+	for _, s := range selected {
+		c := strings.TrimSpace(s)
+		if c != "" {
+			filterSet[c] = true
+		}
+	}
+
+	pulled := 0
+	skipped := 0
+	var firstErr error
+	for _, f := range pl.Files {
+		name := strings.TrimSpace(f.Name)
+		if name == "" || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") || !strings.HasSuffix(strings.ToLower(name), ".zip") {
+			continue
+		}
+		if len(filterSet) > 0 && !filterSet[name] {
+			continue
+		}
+		baseName := strings.TrimSuffix(name, filepath.Ext(name))
+		dstDir := filepath.Join(pluginLocalRoot, baseName)
+		if !overwrite {
+			if st, err := os.Stat(dstDir); err == nil && st.IsDir() {
+				skipped++
+				continue
+			}
+		}
+
+		tmpZip := filepath.Join("/tmp", "colabui_plugin_"+name)
+		if err := downloadDriveFile(ctx, pl.AccessToken, f.ID, tmpZip, f.SizeBytes, nil); err != nil {
+			log.Printf("[plugin-sync] download %s failed: %v", name, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+
+		// Extract safely: if zip has a single top-level folder, unwrap it into pluginLocalRoot/<folder>; otherwise extract into dstDir.
+		pyExtract := `import os, sys, zipfile, shutil
+zip_path, root, default_name = sys.argv[1], sys.argv[2], sys.argv[3]
+with zipfile.ZipFile(zip_path, 'r') as zf:
+    names = [n for n in zf.namelist() if n and not n.startswith('__MACOSX/')]
+    tops = {n.split('/')[0] for n in names if '/' in n}
+    if len(tops) == 1 and all(n.startswith(next(iter(tops)) + '/') or n == next(iter(tops)) for n in names):
+        target_name = next(iter(tops))
+        target_dir = os.path.join(root, target_name)
+        if os.path.isdir(target_dir):
+            shutil.rmtree(target_dir)
+        zf.extractall(root)
+    else:
+        target_dir = os.path.join(root, default_name)
+        if os.path.isdir(target_dir):
+            shutil.rmtree(target_dir)
+        os.makedirs(target_dir, exist_ok=True)
+        zf.extractall(target_dir)
+print(target_dir)
+`
+		out, err := exec.CommandContext(ctx, "python3", "-c", pyExtract, tmpZip, pluginLocalRoot, baseName).CombinedOutput()
+		_ = os.Remove(tmpZip)
+		if err != nil {
+			log.Printf("[plugin-sync] extract %s failed: %v (%s)", name, err, string(out))
+			if firstErr == nil {
+				firstErr = fmt.Errorf("解压 %s 失败: %s", name, strings.TrimSpace(string(out)))
+			}
+			continue
+		}
+		extractedDir := strings.TrimSpace(string(out))
+		if installDeps && extractedDir != "" {
+			reqPath := filepath.Join(extractedDir, "requirements.txt")
+			if st, err := os.Stat(reqPath); err == nil && st.Size() > 0 {
+				if pOut, pErr := exec.CommandContext(ctx, "pip", "install", "-q", "-r", reqPath).CombinedOutput(); pErr != nil {
+					log.Printf("[plugin-sync] pip install for %s failed: %v (%s)", name, pErr, string(pOut))
+					if firstErr == nil {
+						firstErr = fmt.Errorf("安装 %s 依赖失败: %s", name, strings.TrimSpace(string(pOut)))
+					}
+				}
+			}
+		}
+		pulled++
+		log.Printf("[plugin-sync] pulled and extracted %s -> %s", name, extractedDir)
+	}
+	return pulled, skipped, firstErr
+}
+
+func archivePluginsToDrive(ctx context.Context, selected []string) (int, error) {
+	entries, err := os.ReadDir(pluginLocalRoot)
+	if err != nil {
+		return 0, err
+	}
+	filterSet := make(map[string]bool)
+	for _, s := range selected {
+		c := strings.TrimSpace(s)
+		if c != "" {
+			filterSet[c] = true
+		}
+	}
+
+	archived := 0
+	var firstErr error
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasPrefix(name, ".") || name == "__pycache__" {
+			continue
+		}
+		if len(filterSet) > 0 && !filterSet[name] {
+			continue
+		}
+		zipName := name + ".zip"
+		tmpZip := filepath.Join("/tmp", "colabui_arch_"+zipName)
+		pyZip := `import os, sys, zipfile
+root, name, out_zip = sys.argv[1], sys.argv[2], sys.argv[3]
+src_dir = os.path.join(root, name)
+skip_dirs = {'.git', '__pycache__', 'node_modules', '.venv'}
+with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
+    for dp, dns, fns in os.walk(src_dir):
+        dns[:] = [d for d in dns if d not in skip_dirs]
+        for fn in fns:
+            if fn.endswith('.pyc') or fn.endswith('.pyo'):
+                continue
+            full = os.path.join(dp, fn)
+            arc = os.path.relpath(full, root)
+            zf.write(full, arc)
+`
+		if out, err := exec.CommandContext(ctx, "python3", "-c", pyZip, pluginLocalRoot, name, tmpZip).CombinedOutput(); err != nil {
+			_ = os.Remove(tmpZip)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("打包 %s 失败: %s", name, strings.TrimSpace(string(out)))
+			}
+			continue
+		}
+
+		body, _ := json.Marshal(map[string]any{"name": zipName})
+		u := fmt.Sprintf("%s/api/agent/plugins/upload-target?%s", publicURL, authQuery())
+		req, err := http.NewRequestWithContext(ctx, "POST", u, bytes.NewReader(body))
+		if err != nil {
+			_ = os.Remove(tmpZip)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := apiClient.Do(req)
+		if err != nil {
+			_ = os.Remove(tmpZip)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		var wt workflowTargetResp
+		decErr := json.NewDecoder(resp.Body).Decode(&wt)
+		_ = resp.Body.Close()
+		if resp.StatusCode != 200 || decErr != nil {
+			_ = os.Remove(tmpZip)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("plugin upload-target HTTP %d", resp.StatusCode)
+			}
+			continue
+		}
+		_, err = uploadResumableToDrive(ctx, wt.AccessToken, wt.FolderID, wt.FileID, wt.Name, tmpZip)
+		_ = os.Remove(tmpZip)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		archived++
+		log.Printf("[plugin-sync] archived %s -> Drive (%s)", name, zipName)
+	}
+	return archived, firstErr
 }

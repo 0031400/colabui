@@ -26,6 +26,7 @@ import (
 )
 
 const workflowLocalRoot = "/content/ComfyUI/user/default/workflows"
+const pluginLocalRoot = "/content/ComfyUI/custom_nodes"
 
 var (
 	publicURL = strings.TrimRight(os.Getenv("AGENT_PUBLIC_URL"), "/")
@@ -106,6 +107,8 @@ type CommandPayload struct {
 	CFG           float64  `json:"cfg,omitempty"`
 	Seed          int64    `json:"seed,omitempty"`
 	WorkflowFiles []string `json:"workflow_files,omitempty"`
+	PluginFiles   []string `json:"plugin_files,omitempty"`
+	InstallDeps   bool     `json:"install_deps,omitempty"`
 	Overwrite     bool     `json:"overwrite,omitempty"`
 }
 
@@ -267,6 +270,22 @@ func handleCommand(cmdID, b64 string) {
 		}
 	case "archive_workflows":
 		archived, err := archiveWorkflowsToDrive(p.WorkflowFiles)
+		if err != nil {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: err.Error(), Data: map[string]any{"archived": archived}})
+		} else {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: true, Data: map[string]any{"archived": archived}})
+		}
+	case "list_plugins":
+		runListPlugins(cmdID)
+	case "pull_plugins":
+		pulled, skipped, err := pullPluginsFromDrive(ctx, p.PluginFiles, p.Overwrite, p.InstallDeps)
+		if err != nil {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: err.Error(), Data: map[string]any{"pulled": pulled, "skipped": skipped}})
+		} else {
+			postEvent(cmdID, AgentEvent{Type: "done", OK: true, Data: map[string]any{"pulled": pulled, "skipped": skipped}})
+		}
+	case "archive_plugins":
+		archived, err := archivePluginsToDrive(ctx, p.PluginFiles)
 		if err != nil {
 			postEvent(cmdID, AgentEvent{Type: "done", OK: false, Error: err.Error(), Data: map[string]any{"archived": archived}})
 		} else {
