@@ -289,6 +289,32 @@ def cmd_workflow_target(rel_path: str):
     }))
 
 
+def cmd_model_target(category: str, filename: str):
+    if category not in MODEL_CATS:
+        raise SystemExit(f"不支持的模型分类: {category}")
+    fname = filename.strip()
+    if not fname or "/" in fname or "\\" in fname or ".." in fname:
+        raise SystemExit("非法文件名")
+    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+    if not creds.valid and creds.refresh_token:
+        creds.refresh(Request())
+        TOKEN_FILE.write_text(creds.to_json())
+    svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+    ai_id = ensure_folder(svc, "root", "AI_Studio")
+    models_id = ensure_folder(svc, ai_id, "models")
+    cat_id = ensure_folder(svc, models_id, category)
+    safe_name = fname.replace("'", "\\'")
+    q = f"name = '{safe_name}' and '{cat_id}' in parents and mimeType != '{FOLDER_MIME}' and trashed = false"
+    existing = svc.files().list(q=q, fields="files(id, name)", pageSize=5).execute().get("files", [])
+    print(json.dumps({
+        "access_token": creds.token,
+        "folder_id": cat_id,
+        "file_id": existing[0]["id"] if existing else "",
+        "name": fname,
+        "category": category,
+    }))
+
+
 def cmd_token():
     creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
     if not creds.valid and creds.refresh_token:
@@ -347,5 +373,7 @@ if __name__ == "__main__":
         cmd_workflows_list()
     elif cmd == "workflow_target" and len(sys.argv) >= 3:
         cmd_workflow_target(sys.argv[2])
+    elif cmd == "model_target" and len(sys.argv) >= 4:
+        cmd_model_target(sys.argv[2], sys.argv[3])
     else:
-        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download|token|output_folder|workflows_list|workflow_target ...")
+        raise SystemExit("Usage: drive_api.py quota|models|rename|move|delete|outputs|download|token|output_folder|workflows_list|workflow_target|model_target ...")

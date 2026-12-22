@@ -50,14 +50,6 @@ type DownloadModelRequest struct {
 	Token    string `json:"token"`
 }
 
-type StartProxyRequest struct {
-	Account    string `json:"account"`
-	SID        string `json:"sid"`
-	Hardware   string `json:"hardware"`
-	Checkpoint string `json:"checkpoint"`
-	PublicURL  string `json:"public_url,omitempty"`
-}
-
 type JobManager struct {
 	baseDir       string
 	colab         *ColabManager
@@ -212,7 +204,6 @@ func (jm *JobManager) executeGenerate(j *Job, req GenerateRequest) {
 	accSh := filepath.Join(jm.baseDir, "colab_acc.sh")
 	session := "studio"
 
-	// 1. Check if session 'studio' already exists; otherwise create it
 	st := jm.colab.RefreshAccount(ctx, req.Account)
 	hasStudio := false
 	for _, s := range st.Sessions {
@@ -239,59 +230,85 @@ func (jm *JobManager) executeGenerate(j *Job, req GenerateRequest) {
 		defer func() {
 			jm.appendLog(j, "=== 自动停止并释放运行时 ===")
 			_ = jm.runStreamCmd(context.Background(), j, accSh, []string{req.Account, "stop", "-s", session}, "")
+			jm.tunnels.RemoveTunnel(req.Account, session)
 			jm.colab.RefreshAccount(context.Background(), req.Account)
 		}()
 	}
 
-	// 2. Upload drive token + helper scripts
-	for _, pair := range [][2]string{
-		{"accounts/acc1/drive_token.json", "/content/.drive_token.json"},
-		{"colab_scripts/drive_sync.py", "/content/drive_sync.py"},
-		{"colab_scripts/comfy_generate.py", "/content/comfy_generate.py"},
-	} {
-		if err := jm.runStreamCmd(ctx, j, accSh, []string{req.Account, "upload", "-s", session, pair[0], pair[1]}, ""); err != nil {
-			jm.finish(j, "failed", "上传脚本到 Colab 失败: "+err.Error())
+	key := req.Account + "/" + session
+	if !jm.tunnels.IsConnected(key) {
+		jm.appendLog(j, "=== 部署 Go Agent (colab-agent) ===")
+		if _, err := jm.BootstrapAgent(ctx, req.Account, session, ""); err != nil {
+			jm.finish(j, "failed", err.Error())
 			return
 		}
 	}
 
-	// 3. Execute ComfyUI setup + generation
-	pyPayload := fmt.Sprintf(`import os, re, subprocess, sys, importlib.util
-sys.path.insert(0, "/content")
-if not os.path.exists("/content/ComfyUI"):
-    print("Cloning ComfyUI...", flush=True)
-    subprocess.run(["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git", "/content/ComfyUI"], check=True)
-    reqs = [l.strip() for l in open("/content/ComfyUI/requirements.txt") if l.strip() and not l.strip().startswith("#") and not re.match(r"^(torch|torchvision|torchaudio)\b", l.strip(), re.I)]
-    open("/tmp/comfy_reqs.txt", "w").write("\n".join(reqs) + "\n")
-    print(f"Installing {len(reqs)} ComfyUI deps...", flush=True)
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", "/tmp/comfy_reqs.txt"], check=True)
-
-os.environ["CKPT_NAME"] = %q
-os.environ["PROMPT_TEXT"] = %q
-os.environ["NEG_TEXT"] = %q
-os.environ["WIDTH"] = "%d"
-os.environ["HEIGHT"] = "%d"
-os.environ["STEPS"] = "%d"
-os.environ["CFG"] = "%.2f"
-os.environ["SEED"] = "%d"
-os.environ["RUN_TAG"] = %q
-
-spec = importlib.util.spec_from_file_location("comfy_generate", "/content/comfy_generate.py")
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-mod.main()
-
-if os.path.exists("/content/.drive_token.json"):
-    os.remove("/content/.drive_token.json")
-`, req.Checkpoint, req.Prompt, req.NegPrompt, req.Width, req.Height, req.Steps, req.CFG, req.Seed, req.Account)
-
-	if err := jm.runStreamCmd(ctx, j, accSh, []string{req.Account, "exec", "-s", session, "--timeout", "600"}, pyPayload); err != nil {
-		jm.finish(j, "failed", "ComfyUI 生成执行失败，请查看日志")
+	tokInfo, err := jm.drive.AccessTokenAndComfyZip(ctx)
+	if err != nil {
+		jm.finish(j, "failed", "获取 Drive Token/Zip 信息失败: "+err.Error())
 		return
 	}
-	jm.colab.RefreshAccount(context.Background(), req.Account)
-	jm.drive.InvalidateOutputs()
-	jm.finish(j, "succeeded", "")
+	ckptID, ckptSz, err := jm.drive.FindModelFile(ctx, "checkpoints", req.Checkpoint)
+	if err != nil {
+		jm.finish(j, "failed", err.Error())
+		return
+	}
+
+	doneCh := make(chan AgentEvent, 1)
+	jm.tunnels.RegisterCmdHandler(j.ID, func(ev AgentEvent) {
+		switch ev.Type {
+		case "log":
+			jm.appendLog(j, ev.Log)
+		case "done":
+			select {
+			case doneCh <- ev:
+			default:
+			}
+		}
+	})
+	defer jm.tunnels.UnregisterCmdHandler(j.ID)
+
+	jm.appendLog(j, "=== 通过 Go Agent 下发无头文生图任务 ===")
+	if err := jm.tunnels.SendCommand(key, j.ID, map[string]any{
+		"action":            "generate_comfyui",
+		"access_token":      tokInfo.AccessToken,
+		"comfy_zip_id":      tokInfo.EnvComfyUIID,
+		"comfy_zip_size":    tokInfo.EnvComfyUISize,
+		"comfy_wheels_id":   tokInfo.EnvWheelsID,
+		"comfy_wheels_size": tokInfo.EnvWheelsSize,
+		"checkpoint":        req.Checkpoint,
+		"ckpt_file_id":      ckptID,
+		"ckpt_size":         ckptSz,
+		"prompt":            req.Prompt,
+		"neg_prompt":        req.NegPrompt,
+		"width":             req.Width,
+		"height":            req.Height,
+		"steps":             req.Steps,
+		"cfg":               req.CFG,
+		"seed":              req.Seed,
+	}); err != nil {
+		jm.finish(j, "failed", err.Error())
+		return
+	}
+
+	select {
+	case ev := <-doneCh:
+		if !ev.OK {
+			errMsg := ev.Error
+			if errMsg == "" {
+				errMsg = "ComfyUI 生成执行失败"
+			}
+			jm.finish(j, "failed", errMsg)
+			return
+		}
+		jm.colab.RefreshAccount(context.Background(), req.Account)
+		jm.drive.InvalidateOutputs()
+		jm.finish(j, "succeeded", "")
+	case <-ctx.Done():
+		_ = jm.tunnels.SendKill(key, j.ID)
+		jm.finish(j, "failed", "文生图任务超时")
+	}
 }
 
 func (jm *JobManager) StartDownloadModel(req DownloadModelRequest) (*Job, error) {
@@ -311,7 +328,7 @@ func (jm *JobManager) StartDownloadModel(req DownloadModelRequest) (*Job, error)
 		Account:   req.Account,
 		Hardware:  "CPU",
 		Status:    "running",
-		Summary:   fmt.Sprintf("离线拉取 %s/%s (%s CPU)", req.Category, req.Filename, req.Account),
+		Summary:   fmt.Sprintf("离线拉取 %s/%s (%s CPU · Go Agent)", req.Category, req.Filename, req.Account),
 		CreatedAt: time.Now().Format(time.RFC3339),
 	}
 	jm.mu.Lock()
@@ -338,232 +355,58 @@ func (jm *JobManager) executeDownload(j *Job, req DownloadModelRequest) {
 	defer func() {
 		jm.appendLog(j, "=== 下载结束，自动释放 CPU 容器 ===")
 		_ = jm.runStreamCmd(context.Background(), j, accSh, []string{req.Account, "stop", "-s", session}, "")
+		jm.tunnels.RemoveTunnel(req.Account, session)
 		jm.colab.RefreshAccount(context.Background(), req.Account)
 	}()
 
-	for _, pair := range [][2]string{
-		{"accounts/acc1/drive_token.json", "/content/.drive_token.json"},
-		{"colab_scripts/drive_sync.py", "/content/drive_sync.py"},
-	} {
-		if err := jm.runStreamCmd(ctx, j, accSh, []string{req.Account, "upload", "-s", session, pair[0], pair[1]}, ""); err != nil {
-			jm.finish(j, "failed", "上传同步脚本失败")
-			return
-		}
-	}
-
-	authHeader := ""
-	if strings.TrimSpace(req.Token) != "" {
-		authHeader = "Authorization: Bearer " + strings.TrimSpace(req.Token)
-	}
-	relPath := fmt.Sprintf("models/%s/%s", req.Category, req.Filename)
-	pyPayload := fmt.Sprintf(`import os, sys
-sys.path.insert(0, "/content")
-import drive_sync
-drive_sync.cmd_fetch_to_drive(%q, %q, %q)
-if os.path.exists("/content/.drive_token.json"):
-    os.remove("/content/.drive_token.json")
-`, req.URL, relPath, authHeader)
-
-	if err := jm.runStreamCmd(ctx, j, accSh, []string{req.Account, "exec", "-s", session, "--timeout", "1200"}, pyPayload); err != nil {
-		jm.finish(j, "failed", "离线拉取失败，请检查链接或 Token")
-		return
-	}
-	jm.drive.InvalidateModels()
-	jm.finish(j, "succeeded", "")
-}
-
-func (jm *JobManager) StartComfyProxy(req StartProxyRequest) (*Job, *TunnelRecord, error) {
-	if err := jm.colab.ValidateAccountName(req.Account); err != nil {
-		return nil, nil, err
-	}
-	req.SID = strings.TrimSpace(req.SID)
-	if req.SID == "" {
-		req.SID = "0"
-	}
-	if !validSIDRe.MatchString(req.SID) {
-		return nil, nil, fmt.Errorf("会话 ID 仅支持 1-16 位字母、数字、下划线或短横线")
-	}
-	if strings.TrimSpace(req.Hardware) == "" {
-		req.Hardware = "T4"
-	}
-
-	pubURL := strings.TrimRight(strings.TrimSpace(jm.auth.Config().PublicURL), "/")
-	if pubURL == "" {
-		pubURL = strings.TrimRight(strings.TrimSpace(req.PublicURL), "/")
-	}
-	if pubURL == "" {
-		return nil, nil, fmt.Errorf("请先在「转发设置」中配置公网转发地址 (public_url)")
-	}
-
-	sessionName := "studio"
-	if req.SID != "0" {
-		sessionName = "studio-" + req.SID
-	}
-
-	rec, err := jm.tunnels.EnsureTunnel(req.Account, req.SID, sessionName, req.Hardware)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	j := &Job{
-		ID:        fmt.Sprintf("proxy-%d", time.Now().UnixMilli()),
-		Type:      "proxy",
-		Account:   req.Account,
-		Hardware:  req.Hardware,
-		Status:    "running",
-		Summary:   fmt.Sprintf("启动 ComfyUI 转发 /comfyui/%s/%s/ (%s)", req.Account, req.SID, req.Hardware),
-		CreatedAt: time.Now().Format(time.RFC3339),
-	}
-	jm.mu.Lock()
-	jm.jobs = append([]*Job{j}, jm.jobs...)
-	jm.saveLocked()
-	jm.mu.Unlock()
-
-	go jm.executeStartProxy(j, req, rec, pubURL)
-
-	pubRec := *rec
-	pubRec.Token = ""
-	return j, &pubRec, nil
-}
-
-func (jm *JobManager) executeStartProxy(j *Job, req StartProxyRequest, rec *TunnelRecord, pubURL string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-
-	accSh := filepath.Join(jm.baseDir, "colab_acc.sh")
-	session := rec.SessionName
-
-	st := jm.colab.RefreshAccount(ctx, req.Account)
-	hasSession := false
-	for _, s := range st.Sessions {
-		if s.Name == session {
-			hasSession = true
-			break
-		}
-	}
-	if !hasSession {
-		jm.appendLog(j, fmt.Sprintf("=== 正在为 %s 分配 %s 运行时 (%s) ===", req.Account, req.Hardware, session))
-		args := []string{req.Account, "new", "-s", session}
-		if strings.ToUpper(req.Hardware) != "CPU" {
-			args = append(args, "--gpu", strings.ToUpper(req.Hardware))
-		}
-		if err := jm.runStreamCmd(ctx, j, accSh, args, ""); err != nil {
-			jm.finish(j, "failed", "分配 Colab 运行时失败，请检查账号配额或残留会话")
-			return
-		}
-	} else {
-		jm.appendLog(j, fmt.Sprintf("=== 复用 %s 已有运行时 (%s) ===", req.Account, session))
-	}
-
-	jm.appendLog(j, "=== 上传同步脚本与反向隧道代理到 Colab ===")
-	for _, pair := range [][2]string{
-		{"accounts/acc1/drive_token.json", "/content/.drive_token.json"},
-		{"colab_scripts/drive_sync.py", "/content/drive_sync.py"},
-		{"colab_scripts/tunnel_agent.py", "/content/tunnel_agent.py"},
-	} {
-		if err := jm.runStreamCmd(ctx, j, accSh, []string{req.Account, "upload", "-s", session, pair[0], pair[1]}, ""); err != nil {
-			jm.finish(j, "failed", "上传脚本到 Colab 失败: "+err.Error())
-			return
-		}
-	}
-
-	pyPayload := fmt.Sprintf(`import os, re, subprocess, sys, time, urllib.request
-sys.path.insert(0, "/content")
-
-if not os.path.exists("/content/ComfyUI"):
-    print("Cloning ComfyUI...", flush=True)
-    subprocess.run(["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git", "/content/ComfyUI"], check=True)
-    reqs = [l.strip() for l in open("/content/ComfyUI/requirements.txt") if l.strip() and not l.strip().startswith("#") and not re.match(r"^(torch|torchvision|torchaudio)\b", l.strip(), re.I)]
-    open("/tmp/comfy_reqs.txt", "w").write("\n".join(reqs) + "\n")
-    print(f"Installing {len(reqs)} ComfyUI deps...", flush=True)
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", "/tmp/comfy_reqs.txt"], check=True)
-
-ckpt = %q
-if ckpt:
-    dst = os.path.join("/content/ComfyUI/models/checkpoints", ckpt)
-    if not os.path.exists(dst):
-        print(f"Pulling checkpoint {ckpt} from acc1 Drive...", flush=True)
-        import drive_sync
-        drive_sync.cmd_pull_model("models/checkpoints/" + ckpt, dst)
-    else:
-        print(f"Checkpoint already cached: {ckpt}", flush=True)
-
-def comfy_alive():
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:8188/system_stats", timeout=2) as r:
-            return r.status == 200
-    except Exception:
-        return False
-
-if not comfy_alive():
-    import torch
-    cmd = [sys.executable, "main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch"]
-    if not torch.cuda.is_available():
-        cmd.append("--cpu")
-    print("Starting ComfyUI headless server:", " ".join(cmd), flush=True)
-    log_f = open("/tmp/comfyui.log", "ab")
-    subprocess.Popen(cmd, cwd="/content/ComfyUI", stdout=log_f, stderr=log_f, start_new_session=True)
-    ok = False
-    for i in range(60):
-        time.sleep(2)
-        if comfy_alive():
-            ok = True
-            print(f"ComfyUI ready on 127.0.0.1:8188 ({(i+1)*2}s)", flush=True)
-            break
-    if not ok:
-        print("ComfyUI failed to start! Tail /tmp/comfyui.log:", flush=True)
-        print(open("/tmp/comfyui.log", errors="ignore").read()[-2000:], flush=True)
-        sys.exit(1)
-else:
-    print("ComfyUI already running on 127.0.0.1:8188", flush=True)
-
-subprocess.run(["pkill", "-f", "tunnel_agent.py"], check=False)
-time.sleep(0.5)
-
-env = os.environ.copy()
-env["TUNNEL_PUBLIC_URL"] = %q
-env["TUNNEL_ACCOUNT"] = %q
-env["TUNNEL_SID"] = %q
-env["TUNNEL_TOKEN"] = %q
-env["COMFY_HOST"] = "127.0.0.1"
-env["COMFY_PORT"] = "8188"
-
-tlog = open("/tmp/tunnel_agent.log", "ab")
-proc = subprocess.Popen([sys.executable, "/content/tunnel_agent.py"], env=env, stdout=tlog, stderr=tlog, start_new_session=True)
-time.sleep(2)
-if proc.poll() is not None:
-    print("tunnel_agent exited unexpectedly!", flush=True)
-    print(open("/tmp/tunnel_agent.log", errors="ignore").read()[-1500:], flush=True)
-    sys.exit(1)
-
-if os.path.exists("/content/.drive_token.json"):
-    os.remove("/content/.drive_token.json")
-
-print("Tunnel agent started (pid=%d), connecting to %s" %% (proc.pid, %q), flush=True)
-`, req.Checkpoint, pubURL, req.Account, req.SID, rec.Token, pubURL)
-
-	jm.appendLog(j, fmt.Sprintf("=== 启动 ComfyUI 并建立反向隧道 -> %s/comfyui/%s/%s/ ===", pubURL, req.Account, req.SID))
-	if err := jm.runStreamCmd(ctx, j, accSh, []string{req.Account, "exec", "-s", session, "--timeout", "600"}, pyPayload); err != nil {
-		jm.finish(j, "failed", "启动 ComfyUI 或反向隧道失败，请查看日志")
+	jm.appendLog(j, "=== 部署 Go Agent (colab-agent) ===")
+	if _, err := jm.BootstrapAgent(ctx, req.Account, session, ""); err != nil {
+		jm.finish(j, "failed", err.Error())
 		return
 	}
 
-	// Wait briefly for agent control channel to register
-	connected := false
-	for i := 0; i < 15; i++ {
-		if jm.tunnels.IsConnected(rec.Key) {
-			connected = true
-			break
+	key := req.Account + "/" + session
+	doneCh := make(chan AgentEvent, 1)
+	jm.tunnels.RegisterCmdHandler(j.ID, func(ev AgentEvent) {
+		switch ev.Type {
+		case "log":
+			jm.appendLog(j, ev.Log)
+		case "done":
+			select {
+			case doneCh <- ev:
+			default:
+			}
 		}
-		time.Sleep(1 * time.Second)
+	})
+	defer jm.tunnels.UnregisterCmdHandler(j.ID)
+
+	jm.appendLog(j, "=== 通过 Go Agent 执行直链拉取并直传主网盘 ===")
+	if err := jm.tunnels.SendCommand(key, j.ID, map[string]any{
+		"action":       "download_to_drive",
+		"url":          strings.TrimSpace(req.URL),
+		"bearer_token": strings.TrimSpace(req.Token),
+		"category":     req.Category,
+		"filename":     req.Filename,
+	}); err != nil {
+		jm.finish(j, "failed", err.Error())
+		return
 	}
-	jm.colab.RefreshAccount(context.Background(), req.Account)
-	if connected {
-		jm.appendLog(j, fmt.Sprintf("=== 转发已就绪：%s/comfyui/%s/%s/ ===", pubURL, req.Account, req.SID))
+
+	select {
+	case ev := <-doneCh:
+		if !ev.OK {
+			errMsg := ev.Error
+			if errMsg == "" {
+				errMsg = "离线拉取失败，请检查链接或 Token"
+			}
+			jm.finish(j, "failed", errMsg)
+			return
+		}
+		jm.drive.InvalidateModels()
 		jm.finish(j, "succeeded", "")
-	} else {
-		jm.appendLog(j, "=== Agent 已启动，但暂未收到回连（请确认公网转发地址可从外网访问） ===")
-		jm.finish(j, "failed", fmt.Sprintf("Agent 尚未连回 %s，请检查防火墙端口与公网地址配置", pubURL))
+	case <-ctx.Done():
+		_ = jm.tunnels.SendKill(key, j.ID)
+		jm.finish(j, "failed", "离线拉取超时")
 	}
 }
 
@@ -639,7 +482,6 @@ q = urllib.parse.urlencode({"account": acc, "sid": sid, "token": tok})
 bin_url = f"{pub}/api/agent/binary?{q}"
 
 subprocess.run(["pkill", "-f", "/content/colab-agent"], check=False)
-subprocess.run(["pkill", "-f", "tunnel_agent.py"], check=False)
 time.sleep(0.2)
 
 subprocess.run(["curl", "-fsSL", "-o", "/content/colab-agent", bin_url], check=True)

@@ -329,3 +329,52 @@ func (d *DriveManager) WorkflowUploadTarget(ctx context.Context, relPath string)
 	}
 	return &out, nil
 }
+
+type ModelTargetResp struct {
+	AccessToken string `json:"access_token"`
+	FolderID    string `json:"folder_id"`
+	FileID      string `json:"file_id"`
+	Name        string `json:"name"`
+	Category    string `json:"category"`
+}
+
+func (d *DriveManager) ModelUploadTarget(ctx context.Context, category, filename string) (*ModelTargetResp, error) {
+	category = strings.TrimSpace(category)
+	filename = strings.TrimSpace(filename)
+	if category == "" || filename == "" || strings.ContainsAny(filename, `/\`) || strings.Contains(filename, "..") {
+		return nil, errors.New("非法模型路径")
+	}
+	c, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	b, err := d.runDriveAPI(c, "model_target", category, filename)
+	if err != nil {
+		return nil, err
+	}
+	var out ModelTargetResp
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// FindModelFile locates a model's Drive file ID and size by category & filename from Drive cache (refreshing if empty).
+func (d *DriveManager) FindModelFile(ctx context.Context, category, filename string) (string, int64, error) {
+	raw, err := d.Models(ctx, false)
+	if err != nil {
+		return "", 0, err
+	}
+	var grouped map[string][]struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		SizeBytes int64  `json:"size_bytes"`
+	}
+	if err := json.Unmarshal(raw, &grouped); err != nil {
+		return "", 0, err
+	}
+	for _, f := range grouped[category] {
+		if f.Name == filename {
+			return f.ID, f.SizeBytes, nil
+		}
+	}
+	return "", 0, errors.New("主网盘未找到模型: " + category + "/" + filename)
+}

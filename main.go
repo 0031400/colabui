@@ -227,6 +227,26 @@ func main() {
 		}
 		writeJSON(w, http.StatusOK, res)
 	})
+	mux.HandleFunc("POST /api/agent/models/upload-target", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := tunnels.VerifyAgentRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Category string `json:"category"`
+			Filename string `json:"filename"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
+			return
+		}
+		res, err := drive.ModelUploadTarget(r.Context(), req.Category, req.Filename)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
 
 	// Per-session output auto-sync controls
 	mux.HandleFunc("POST /api/accounts/{name}/sessions/{sid}/output-sync", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -270,30 +290,6 @@ func main() {
 			"public_url": auth.Config().PublicURL,
 			"tunnels":    tunnels.ListPublic(),
 		})
-	}))
-
-	mux.HandleFunc("POST /api/tunnels/start", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
-		var req StartProxyRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数错误"})
-			return
-		}
-		if req.Account == "" {
-			req.Account = auth.Config().ActiveAccount
-		}
-		if req.PublicURL == "" && r.Host != "" {
-			scheme := "http"
-			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-				scheme = "https"
-			}
-			req.PublicURL = scheme + "://" + r.Host
-		}
-		j, rec, err := jobs.StartComfyProxy(req)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": j, "tunnel": rec})
 	}))
 
 	mux.HandleFunc("POST /api/tunnels/{acc}/{sid}/stop", auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {

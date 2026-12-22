@@ -1,57 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react'
-
-const MODEL_CATEGORIES = [
-  'checkpoints',
-  'diffusion_models',
-  'text_encoders',
-  'clip_vision',
-  'vae',
-  'loras',
-  'controlnet',
-  'upscale_models',
-  'embeddings',
-]
-
-async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-    ...opts,
-  })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
-  return data
-}
-
-function fmtBytes(b) {
-  if (!b) return '0 B'
-  const u = ['B', 'KB', 'MB', 'GB', 'TB']
-  let i = 0
-  let v = b
-  while (v >= 1024 && i < u.length - 1) {
-    v /= 1024
-    i++
-  }
-  return `${v.toFixed(i >= 2 ? 2 : 0)} ${u[i]}`
-}
-
-function fmtTime(iso) {
-  if (!iso) return ''
-  try {
-    return new Date(iso).toLocaleString('zh-CN', { hour12: false })
-  } catch {
-    return iso
-  }
-}
-
-function inferFilenameFromUrl(raw) {
-  try {
-    const u = new URL(raw.trim())
-    const seg = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '')
-    if (seg && seg.includes('.')) return seg
-  } catch {}
-  return ''
-}
+import { MODEL_CATEGORIES, api, fmtBytes } from './api'
+import ModelsTab from './components/ModelsTab'
+import SyncTab from './components/SyncTab'
+import StudioTab from './components/StudioTab'
+import AccountsTab from './components/AccountsTab'
+import GalleryTab from './components/GalleryTab'
+import Modals from './components/Modals'
 
 export default function App() {
   const [auth, setAuth] = useState({ loading: true, authenticated: false, username: '', activeAccount: 'acc1' })
@@ -824,839 +778,133 @@ export default function App() {
 
       <main className="container">
         {tab === 'models' && (
-          <div className="grid-2">
-            <div className="card">
-              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
-                <h2 style={{ margin: 0 }}>模型文件管理（共 {allModels.length} 个 · {fmtBytes(totalModelBytes)}）</h2>
-                <button className="btn btn-sm" style={{ flex: '0 0 auto' }} onClick={refreshModelsAndQuota}>刷新列表</button>
-              </div>
-
-              <div className="pill-bar">
-                <button
-                  className={`pill ${modelCatFilter === 'all' ? 'active' : ''}`}
-                  onClick={() => setModelCatFilter('all')}
-                >
-                  全部 ({allModels.length})
-                </button>
-                {MODEL_CATEGORIES.map((cat) => {
-                  const cnt = (models[cat] || []).length
-                  return (
-                    <button
-                      key={cat}
-                      className={`pill ${modelCatFilter === cat ? 'active' : ''}`}
-                      onClick={() => setModelCatFilter(cat)}
-                    >
-                      {cat} ({cnt})
-                    </button>
-                  )
-                })}
-              </div>
-
-              <div className="field">
-                <input
-                  placeholder="按文件名搜索模型..."
-                  value={modelSearch}
-                  onChange={(e) => setModelSearch(e.target.value)}
-                />
-              </div>
-
-              {filteredModels.length === 0 ? (
-                <div style={{ color: 'var(--muted)', fontSize: 14, padding: '24px 0', textAlign: 'center' }}>
-                  当前分类下暂无模型文件，可在右侧粘贴直链离线拉取。
-                </div>
-              ) : (
-                filteredModels.map((m) => (
-                  <div className="file-row" key={m.id}>
-                    <div className="file-info">
-                      <div className="file-name">{m.name}</div>
-                      <div className="file-sub">
-                        <span className="badge">models/{m.category}</span>
-                        <span>{fmtBytes(m.size_bytes)}</span>
-                        {m.modified_time && <span>{fmtTime(m.modified_time)}</span>}
-                      </div>
-                    </div>
-                    <div className="file-actions">
-                      <button
-                        className="btn btn-sm"
-                        onClick={() => { setModelOpErr(''); setRenameTarget(m); setRenameValue(m.name) }}
-                      >
-                        重命名
-                      </button>
-                      <button
-                        className="btn btn-sm"
-                        onClick={() => { setModelOpErr(''); setMoveTarget(m); setMoveCategory(m.category) }}
-                      >
-                        移动
-                      </button>
-                      <button className="btn btn-sm btn-danger" onClick={() => onDeleteModel(m)}>
-                        删除
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <form className="card" onSubmit={onDownloadModel}>
-                <h2>远程直链离线下载（Colab CPU 直传主仓）</h2>
-                <div className="row field">
-                  <div>
-                    <label>执行下载账号（免费 CPU）</label>
-                    <select value={dl.account} onChange={(e) => setDl({ ...dl, account: e.target.value })}>
-                      {accounts.map((a) => <option key={a.name} value={a.name}>{a.name}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <label>存入目录</label>
-                    <select value={dl.category} onChange={(e) => setDl({ ...dl, category: e.target.value })}>
-                      {MODEL_CATEGORIES.map((c) => (
-                        <option key={c} value={c}>models/{c}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                <div className="field">
-                  <label>远程下载直链（HuggingFace / Civitai / 任意直链）</label>
-                  <input
-                    value={dl.url}
-                    onChange={(e) => {
-                      const val = e.target.value
-                      const guessed = inferFilenameFromUrl(val)
-                      setDl((prev) => ({
-                        ...prev,
-                        url: val,
-                        filename: prev.filename ? prev.filename : guessed,
-                      }))
-                    }}
-                    placeholder="https://huggingface.co/.../resolve/main/xxx.safetensors"
-                    required
-                  />
-                </div>
-                <div className="field">
-                  <label>保存文件名（粘贴直链自动识别，可手动修改）</label>
-                  <input
-                    value={dl.filename}
-                    onChange={(e) => setDl({ ...dl, filename: e.target.value })}
-                    placeholder="例如 flux1-dev-fp8.safetensors"
-                    required
-                  />
-                </div>
-                <div className="field">
-                  <label>可选 API Token（Bearer，用于 HF 受限模型或 Civitai）</label>
-                  <input
-                    type="password"
-                    value={dl.token}
-                    onChange={(e) => setDl({ ...dl, token: e.target.value })}
-                    placeholder="公开直链可留空"
-                  />
-                </div>
-                <button className="btn btn-primary" style={{ width: '100%' }} type="submit">
-                  开始云端离线拉取（不走本机流量）
-                </button>
-              </form>
-
-              {latestDlJob && (
-                <div className="card">
-                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-                    <h3 style={{ margin: 0 }}>最近下载任务</h3>
-                    <span className={`badge ${latestDlJob.status === 'succeeded' ? 'badge-green' : latestDlJob.status === 'failed' ? 'badge-red' : 'badge-amber'}`}>
-                      {latestDlJob.status}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 8 }}>{latestDlJob.summary}</div>
-                  {latestDlJob.error && <div className="err-text" style={{ marginBottom: 8 }}>{latestDlJob.error}</div>}
-                  <div className="log-box" style={{ maxHeight: 220 }}>{latestDlJob.logs || '等待日志...'}</div>
-                </div>
-              )}
-            </div>
-          </div>
+          <ModelsTab
+            models={models}
+            allModels={allModels}
+            filteredModels={filteredModels}
+            totalModelBytes={totalModelBytes}
+            modelCatFilter={modelCatFilter}
+            setModelCatFilter={setModelCatFilter}
+            modelSearch={modelSearch}
+            setModelSearch={setModelSearch}
+            refreshModelsAndQuota={refreshModelsAndQuota}
+            onOpenRename={(m) => { setModelOpErr(''); setRenameTarget(m); setRenameValue(m.name) }}
+            onOpenMove={(m) => { setModelOpErr(''); setMoveTarget(m); setMoveCategory(m.category) }}
+            onDeleteModel={onDeleteModel}
+            accounts={accounts}
+            dl={dl}
+            setDl={setDl}
+            onDownloadModel={onDownloadModel}
+            latestDlJob={latestDlJob}
+          />
         )}
 
-        {tab === 'sync' && (() => {
-          const onlineSessions = accounts.flatMap((a) =>
-            (a.sessions || [])
-              .filter((s) => !s.orphan && s.agent_online)
-              .map((s) => ({
-                key: `${a.name}/${s.name}`,
-                label: `${a.name} / 会话 ${s.name} (${s.hardware}${s.telemetry?.disk_free_gb ? ` · 剩余 ${s.telemetry.disk_free_gb.toFixed(1)} GB` : ''})`,
-                session: s,
-              }))
-          )
-          const leftModels = allModels.filter((m) => syncCat === 'all' || m.category === syncCat)
-          const rightModels = MODEL_CATEGORIES.flatMap((cat) =>
-            (sessionModels[cat] || []).map((m) => ({ ...m, category: cat }))
-          ).filter((m) => syncCat === 'all' || m.category === syncCat)
-          const rightSet = new Set(
-            MODEL_CATEGORIES.flatMap((cat) => (sessionModels[cat] || []).map((m) => `${cat}/${m.name}`))
-          )
-          const checkedList = leftModels.filter((m) => syncChecked[m.id])
-
-          return (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <div className="pill-bar" style={{ marginBottom: 0 }}>
-                <button className={`pill ${syncCat === 'all' ? 'active' : ''}`} onClick={() => setSyncCat('all')}>
-                  全部分类
-                </button>
-                {MODEL_CATEGORIES.map((cat) => (
-                  <button key={cat} className={`pill ${syncCat === cat ? 'active' : ''}`} onClick={() => setSyncCat(cat)}>
-                    {cat}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid-2">
-                {/* Left: Master Warehouse (Google Drive) */}
-                <div className="card">
-                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
-                    <h2 style={{ margin: 0 }}>主仓库模型文件夹 (Drive)</h2>
-                    <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
-                      <button
-                        className="btn btn-sm btn-primary"
-                        disabled={!syncSessionKey || checkedList.length === 0}
-                        onClick={() => onEnqueueSync(checkedList)}
-                      >
-                        同步选中项 ({checkedList.length}) →
-                      </button>
-                      <button className="btn btn-sm" onClick={refreshModelsAndQuota}>刷新</button>
-                    </div>
-                  </div>
-
-                  {leftModels.length === 0 ? (
-                    <div style={{ color: 'var(--muted)', fontSize: 13, padding: '20px 0', textAlign: 'center' }}>
-                      当前分类下主仓库暂无模型
-                    </div>
-                  ) : (
-                    leftModels.map((m) => {
-                      const already = rightSet.has(`${m.category}/${m.name}`)
-                      return (
-                        <div className="file-row" key={m.id}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-                            <input
-                              type="checkbox"
-                              style={{ width: 16, height: 16, flex: '0 0 auto' }}
-                              checked={!!syncChecked[m.id]}
-                              onChange={(e) => setSyncChecked((prev) => ({ ...prev, [m.id]: e.target.checked }))}
-                            />
-                            <div className="file-info">
-                              <div className="file-name">
-                                {m.name}
-                                {already && <span className="badge badge-green" style={{ marginLeft: 8 }}>已同步</span>}
-                              </div>
-                              <div className="file-sub">
-                                <span className="badge">models/{m.category}</span>
-                                <span>{fmtBytes(m.size_bytes)}</span>
-                              </div>
-                            </div>
-                          </div>
-                          <div className="file-actions">
-                            <button
-                              className="btn btn-sm btn-primary"
-                              disabled={!syncSessionKey}
-                              onClick={() => onEnqueueSync([m])}
-                            >
-                              同步 →
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })
-                  )}
-                </div>
-
-                {/* Right: Selected Session Models */}
-                <div className="card">
-                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
-                    <h2 style={{ margin: 0 }}>会话模型文件夹</h2>
-                    <div style={{ display: 'flex', gap: 8, flex: '0 0 auto', alignItems: 'center' }}>
-                      <select
-                        style={{ minWidth: 210, padding: '5px 8px' }}
-                        value={syncSessionKey}
-                        onChange={(e) => {
-                          setSyncSessionKey(e.target.value)
-                          loadSessionModels(e.target.value)
-                        }}
-                      >
-                        {onlineSessions.length === 0 && <option value="">暂无在线会话 (请先在账号列表创建)</option>}
-                        {onlineSessions.map((o) => (
-                          <option key={o.key} value={o.key}>{o.label}</option>
-                        ))}
-                      </select>
-                      <button
-                        className="btn btn-sm"
-                        disabled={!syncSessionKey || sessionModelsLoading}
-                        onClick={() => loadSessionModels(syncSessionKey)}
-                      >
-                        刷新
-                      </button>
-                    </div>
-                  </div>
-
-                  {sessionModelsErr && <div className="err-text" style={{ marginBottom: 10 }}>{sessionModelsErr}</div>}
-
-                  {!syncSessionKey ? (
-                    <div style={{ color: 'var(--muted)', fontSize: 13, padding: '20px 0', textAlign: 'center' }}>
-                      请先在「账号列表」中创建会话并等待 Go Agent 上线。
-                    </div>
-                  ) : sessionModelsLoading ? (
-                    <div style={{ color: 'var(--muted)', fontSize: 13, padding: '20px 0', textAlign: 'center' }}>
-                      正在读取会话模型目录...
-                    </div>
-                  ) : rightModels.length === 0 ? (
-                    <div style={{ color: 'var(--muted)', fontSize: 13, padding: '20px 0', textAlign: 'center' }}>
-                      当前会话 /content/ComfyUI/models/ 下暂无模型，可在左侧点击「同步 →」。
-                    </div>
-                  ) : (
-                    rightModels.map((m) => (
-                      <div className="file-row" key={`${m.category}/${m.name}`}>
-                        <div className="file-info">
-                          <div className="file-name">{m.name}</div>
-                          <div className="file-sub">
-                            <span className="badge">models/{m.category}</span>
-                            <span>{fmtBytes(m.size_bytes)}</span>
-                          </div>
-                        </div>
-                        <div className="file-actions">
-                          <button
-                            className="btn btn-sm btn-danger"
-                            onClick={() => onDeleteSessionModel(m.category, m.name)}
-                          >
-                            删除
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              {/* Bottom: Sync Task Queue */}
-              <div className="card">
-                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                  <h2 style={{ margin: 0 }}>同步任务队列 ({syncTasks.length})</h2>
-                  <button className="btn btn-sm" style={{ flex: '0 0 auto' }} onClick={onClearSyncTasks}>
-                    清理已结束任务
-                  </button>
-                </div>
-                {syncTasks.length === 0 ? (
-                  <div style={{ color: 'var(--muted)', fontSize: 13 }}>暂无同步任务</div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    {syncTasks.map((t) => (
-                      <div className="file-row" key={t.id} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
-                        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                            <span className={`badge ${t.status === 'succeeded' ? 'badge-green' : t.status === 'failed' ? 'badge-red' : t.status === 'canceled' ? '' : 'badge-amber'}`}>
-                              {t.status === 'pending' ? '排队中' : t.status === 'running' ? '同步中' : t.status === 'succeeded' ? '已完成' : t.status === 'canceled' ? '已取消' : '失败'}
-                            </span>
-                            <strong>{t.filename}</strong>
-                            <span className="badge">models/{t.category}</span>
-                            <span style={{ fontSize: 12, color: 'var(--muted)' }}>→ {t.session_key}</span>
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: '0 0 auto' }}>
-                            <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                              {fmtBytes(t.bytes_done)} / {fmtBytes(t.total_bytes)}
-                              {t.status === 'running' && t.speed_mbps > 0 ? ` · ${t.speed_mbps.toFixed(1)} MB/s` : ''}
-                              {` · ${(t.percent || 0).toFixed(1)}%`}
-                            </span>
-                            {(t.status === 'pending' || t.status === 'running') && (
-                              <button className="btn btn-sm btn-danger" onClick={() => onCancelSyncTask(t.id)}>
-                                取消
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        <div style={{ height: 6, background: 'rgba(255,255,255,0.08)', borderRadius: 4, overflow: 'hidden' }}>
-                          <div
-                            style={{
-                              width: `${Math.min(100, Math.max(0, t.percent || 0))}%`,
-                              height: '100%',
-                              background: t.status === 'succeeded' ? '#10b981' : t.status === 'failed' ? '#ef4444' : t.status === 'canceled' ? '#64748b' : 'var(--accent)',
-                              transition: 'width 0.3s ease',
-                            }}
-                          />
-                        </div>
-                        {t.error && <div className="err-text" style={{ margin: 0 }}>{t.error}</div>}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )
-        })()}
+        {tab === 'sync' && (
+          <SyncTab
+            accounts={accounts}
+            allModels={allModels}
+            syncCat={syncCat}
+            setSyncCat={setSyncCat}
+            syncChecked={syncChecked}
+            setSyncChecked={setSyncChecked}
+            syncSessionKey={syncSessionKey}
+            setSyncSessionKey={setSyncSessionKey}
+            sessionModels={sessionModels}
+            sessionModelsLoading={sessionModelsLoading}
+            sessionModelsErr={sessionModelsErr}
+            loadSessionModels={loadSessionModels}
+            refreshModelsAndQuota={refreshModelsAndQuota}
+            onEnqueueSync={onEnqueueSync}
+            onDeleteSessionModel={onDeleteSessionModel}
+            syncTasks={syncTasks}
+            onCancelSyncTask={onCancelSyncTask}
+            onClearSyncTasks={onClearSyncTasks}
+          />
+        )}
 
         {tab === 'studio' && (
-          <div className="grid-2">
-            <form className="card" onSubmit={onGenerate}>
-              <h2>ComfyUI 文生图</h2>
-              <div className="row field">
-                <div>
-                  <label>算力账号</label>
-                  <select value={gen.account} onChange={(e) => setGen({ ...gen, account: e.target.value })}>
-                    {accounts.map((a) => (
-                      <option key={a.name} value={a.name}>{a.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label>硬件规格</label>
-                  <select value={gen.hardware} onChange={(e) => setGen({ ...gen, hardware: e.target.value })}>
-                    <option value="T4">T4 GPU (免费推荐)</option>
-                    <option value="L4">L4 GPU (Pro)</option>
-                    <option value="A100">A100 GPU (Pro+)</option>
-                    <option value="CPU">CPU (无卡测试)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="field">
-                <label>底模 (AI_Studio/models/checkpoints)</label>
-                <select value={gen.checkpoint} onChange={(e) => setGen({ ...gen, checkpoint: e.target.value })}>
-                  {ckptList.length === 0 && <option value={gen.checkpoint}>{gen.checkpoint}</option>}
-                  {ckptList.map((m) => (
-                    <option key={m.id} value={m.name}>{m.name} ({fmtBytes(m.size_bytes)})</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="field">
-                <label>正向提示词 (Prompt)</label>
-                <textarea rows={3} value={gen.prompt} onChange={(e) => setGen({ ...gen, prompt: e.target.value })} required />
-              </div>
-
-              <div className="field">
-                <label>反向提示词 (Negative Prompt)</label>
-                <textarea rows={2} value={gen.neg_prompt} onChange={(e) => setGen({ ...gen, neg_prompt: e.target.value })} />
-              </div>
-
-              <div className="row field">
-                <div>
-                  <label>宽 (Width)</label>
-                  <input type="number" step="64" value={gen.width} onChange={(e) => setGen({ ...gen, width: e.target.value })} />
-                </div>
-                <div>
-                  <label>高 (Height)</label>
-                  <input type="number" step="64" value={gen.height} onChange={(e) => setGen({ ...gen, height: e.target.value })} />
-                </div>
-                <div>
-                  <label>步数 (Steps)</label>
-                  <input type="number" value={gen.steps} onChange={(e) => setGen({ ...gen, steps: e.target.value })} />
-                </div>
-                <div>
-                  <label>CFG</label>
-                  <input type="number" step="0.5" value={gen.cfg} onChange={(e) => setGen({ ...gen, cfg: e.target.value })} />
-                </div>
-              </div>
-
-              <div className="row field">
-                <div>
-                  <label>Seed (-1 随机)</label>
-                  <input type="number" value={gen.seed} onChange={(e) => setGen({ ...gen, seed: e.target.value })} />
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 20 }}>
-                  <input
-                    type="checkbox"
-                    style={{ width: 16, height: 16 }}
-                    checked={gen.auto_stop}
-                    onChange={(e) => setGen({ ...gen, auto_stop: e.target.checked })}
-                  />
-                  <span style={{ fontSize: 13 }}>生成完自动停机省额度</span>
-                </div>
-              </div>
-
-              <button className="btn btn-primary" style={{ width: '100%' }} type="submit">
-                开始生成（走 {gen.account} · {gen.hardware}）
-              </button>
-            </form>
-
-            <div className="card">
-              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
-                <h2 style={{ margin: 0 }}>实时任务与日志</h2>
-                <select
-                  style={{ width: 220, flex: '0 0 auto', padding: '5px 8px', fontSize: 12 }}
-                  value={activeJob?.id || ''}
-                  onChange={(e) => setSelectedJobId(e.target.value)}
-                >
-                  {jobs.length === 0 && <option value="">暂无任务</option>}
-                  {jobs.map((j) => (
-                    <option key={j.id} value={j.id}>
-                      [{j.status}] {j.summary}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {activeJob ? (
-                <>
-                  <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-                    <span className={`badge ${activeJob.status === 'succeeded' ? 'badge-green' : activeJob.status === 'failed' ? 'badge-red' : 'badge-amber'}`}>
-                      {activeJob.status}
-                    </span>
-                    <span className="badge">{activeJob.account} / {activeJob.hardware}</span>
-                    {activeJob.output_path && <span className="badge badge-green">{activeJob.output_path}</span>}
-                  </div>
-                  {activeJob.error && <div className="err-text" style={{ marginBottom: 8 }}>{activeJob.error}</div>}
-                  <div className="log-box">{activeJob.logs || '等待日志输出...'}</div>
-                </>
-              ) : (
-                <div style={{ color: 'var(--muted)', fontSize: 14 }}>提交生图或离线下载任务后，这里会实时显示执行日志。</div>
-              )}
-            </div>
-          </div>
+          <StudioTab
+            accounts={accounts}
+            ckptList={ckptList}
+            gen={gen}
+            setGen={setGen}
+            onGenerate={onGenerate}
+            jobs={jobs}
+            activeJob={activeJob}
+            setSelectedJobId={setSelectedJobId}
+          />
         )}
 
         {tab === 'accounts' && (
-          <div>
-                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16, gap: 8, flexWrap: 'wrap' }}>
-              <h2 style={{ margin: 0 }}>账号列表</h2>
-              <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
-                <button className="btn btn-sm" onClick={refreshAllAccounts}>刷新全部账号</button>
-                <button
-                  className="btn btn-sm btn-primary"
-                  onClick={() => { setOauthAcc(`acc${accounts.length + 1}`); setOauthUrl(''); setOauthCode(''); setOauthMsg(''); setOauthModal(true) }}
-                >
-                  + 添加 / 重登 Google 账号
-                </button>
-              </div>
-            </div>
-
-            {jobs.some((j) => j.type === 'comfy_start' && j.status === 'running') && (() => {
-              const cj = jobs.find((j) => j.type === 'comfy_start' && j.status === 'running')
-              return (
-                <div className="card" style={{ marginBottom: 16 }}>
-                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-                    <strong>{cj.summary}</strong>
-                    <span className="badge badge-amber">启动中</span>
-                  </div>
-                  <div className="log-box" style={{ maxHeight: 160 }}>{cj.logs || '正在准备 ComfyUI 环境...'}</div>
-                </div>
-              )
-            })()}
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              {accounts.map((a) => {
-                const spec = newSess[a.name] || { sid: '', gpu: 'T4' }
-                return (
-                  <div className="card" key={a.name} style={{ borderColor: a.name === auth.activeAccount ? 'var(--accent)' : undefined }}>
-                    <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: 17 }}>{a.name}</strong>
-                        {a.email && <span className="badge">{a.email}</span>}
-                        {a.name === auth.activeAccount && <span className="badge badge-green">当前主力</span>}
-                      </div>
-                      <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
-                        <button className="btn btn-sm" onClick={() => refreshSingleAccount(a.name)}>刷新此号</button>
-                        {a.name !== auth.activeAccount && (
-                          <button className="btn btn-sm" onClick={() => onSwitchAccount(a.name)}>切换为此号</button>
-                        )}
-                        <button className="btn btn-sm btn-danger" onClick={() => onStopAll(a.name)}>全部停机</button>
-                      </div>
-                    </div>
-
-                    <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 12 }}>
-                      余额：{a.balance || '未知'} · 消耗：{a.usage_rate || '-'} · 活跃会话：{a.sessions?.length || 0} 个
-                      {a.updated_at && ` · 上次刷新：${fmtTime(a.updated_at)}`}
-                    </div>
-                    {a.error && <div className="err-text" style={{ marginBottom: 10 }}>{a.error}</div>}
-
-                    <div
-                      className="row"
-                      style={{
-                        gap: 8,
-                        alignItems: 'center',
-                        flexWrap: 'wrap',
-                        padding: '10px 12px',
-                        background: 'rgba(255,255,255,0.03)',
-                        borderRadius: 8,
-                        marginBottom: 12,
-                      }}
-                    >
-                      <span style={{ fontSize: 13, color: 'var(--muted)', flex: '0 0 auto' }}>新增会话：</span>
-                      <select
-                        style={{ width: 130, flex: '0 0 auto', padding: '5px 8px' }}
-                        value={spec.gpu}
-                        onChange={(e) => setNewSess((p) => ({ ...p, [a.name]: { ...spec, gpu: e.target.value } }))}
-                      >
-                        <option value="T4">T4 GPU</option>
-                        <option value="L4">L4 GPU</option>
-                        <option value="A100">A100 GPU</option>
-                        <option value="CPU">CPU</option>
-                      </select>
-                      <input
-                        style={{ width: 130, flex: '0 0 auto', padding: '5px 8px' }}
-                        placeholder="会话ID (默认 0,1...)"
-                        value={spec.sid}
-                        onChange={(e) => setNewSess((p) => ({ ...p, [a.name]: { ...spec, sid: e.target.value } }))}
-                      />
-                      <button
-                        className="btn btn-sm btn-primary"
-                        style={{ flex: '0 0 auto' }}
-                        onClick={() => onCreateSession(a.name)}
-                      >
-                        + 新增会话
-                      </button>
-                    </div>
-
-                    <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>会话列表</div>
-                    {(!a.sessions || a.sessions.length === 0) ? (
-                      <div style={{ fontSize: 13, color: 'var(--muted)', padding: '8px 0' }}>
-                        暂无活跃会话
-                      </div>
-                    ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                        {a.sessions.map((s) => (
-                          <div className="file-row" key={s.endpoint || s.name}>
-                            <div className="file-info">
-                              <div className="file-name" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                <span>会话 <code>{s.name}</code></span>
-                                <span className="badge">{s.hardware}</span>
-                                {!s.orphan && (
-                                  <span className={`badge ${s.agent_online ? 'badge-green' : 'badge-amber'}`}>
-                                    {s.agent_online ? 'Agent 在线' : 'Agent 连接中'}
-                                  </span>
-                                )}
-                                {!s.orphan && (
-                                  <span className={`badge ${s.comfy_running ? 'badge-green' : ''}`}>
-                                    {s.comfy_running ? 'ComfyUI 运行中' : 'ComfyUI 未启动'}
-                                  </span>
-                                )}
-                                {!s.orphan && (
-                                  <span className={`badge ${s.tunnel_connected ? 'badge-green' : s.tunnel_enabled ? 'badge-amber' : ''}`}>
-                                    {s.tunnel_connected ? '转发已开启' : s.tunnel_enabled ? '转发等待连接' : '转发未开启'}
-                                  </span>
-                                )}
-                                {!s.orphan && (
-                                  <span className={`badge ${s.auto_sync_outputs !== false ? 'badge-green' : ''}`}>
-                                    {s.auto_sync_outputs !== false ? '自动存档: 开' : '自动存档: 关'}
-                                    {s.telemetry?.synced_outputs > 0 ? ` (${s.telemetry.synced_outputs})` : ''}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="file-sub">
-                                <span>Endpoint: {s.endpoint}</span>
-                                {s.telemetry?.gpu_name && (
-                                  <span>GPU: {s.telemetry.gpu_name} ({s.telemetry.vram_used_mb}/{s.telemetry.vram_total_mb} MB)</span>
-                                )}
-                                {s.telemetry?.disk_free_gb > 0 && (
-                                  <span>磁盘剩余: {s.telemetry.disk_free_gb.toFixed(1)} GB</span>
-                                )}
-                                {!s.orphan && s.proxy_path && <span>路径: <code>{s.proxy_path}</code></span>}
-                              </div>
-                            </div>
-                            <div className="file-actions" style={{ flexWrap: 'wrap' }}>
-                              {!s.orphan && (
-                                s.comfy_running ? (
-                                  <button className="btn btn-sm" onClick={() => onStopComfyUI(a.name, s.name)}>关闭 ComfyUI</button>
-                                ) : (
-                                  <button className="btn btn-sm btn-primary" onClick={() => onStartComfyUI(a.name, s.name)}>开启 ComfyUI</button>
-                                )
-                              )}
-                              {!s.orphan && (
-                                s.tunnel_enabled ? (
-                                  <button className="btn btn-sm" onClick={() => onStopSessionTunnel(a.name, s.name)}>关闭转发</button>
-                                ) : (
-                                  <button className="btn btn-sm" onClick={() => onStartSessionTunnel(a.name, s.name)}>开启转发</button>
-                                )
-                              )}
-                              {!s.orphan && s.tunnel_connected && s.proxy_path && (
-                                <a
-                                  className="btn btn-sm btn-primary"
-                                  href={s.proxy_path}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  style={{ textDecoration: 'none' }}
-                                >
-                                  打开 ComfyUI
-                                </a>
-                              )}
-                              {!s.orphan && (
-                                <button
-                                  className="btn btn-sm"
-                                  onClick={() => onToggleOutputSync(a.name, s.name, s.auto_sync_outputs === false)}
-                                >
-                                  {s.auto_sync_outputs !== false ? '关闭存档' : '开启存档'}
-                                </button>
-                              )}
-                              {!s.orphan && s.agent_online && (
-                                <button
-                                  className="btn btn-sm"
-                                  onClick={() => onSyncOutputsNow(a.name, s.name)}
-                                >
-                                  立即存档
-                                </button>
-                              )}
-                              <button className="btn btn-sm btn-danger" onClick={() => onDeleteSession(a.name, s)}>
-                                删除会话
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          </div>
+          <AccountsTab
+            auth={auth}
+            accounts={accounts}
+            jobs={jobs}
+            newSess={newSess}
+            setNewSess={setNewSess}
+            refreshAllAccounts={refreshAllAccounts}
+            refreshSingleAccount={refreshSingleAccount}
+            onOpenOAuth={() => { setOauthAcc(`acc${accounts.length + 1}`); setOauthUrl(''); setOauthCode(''); setOauthMsg(''); setOauthModal(true) }}
+            onSwitchAccount={onSwitchAccount}
+            onStopAll={onStopAll}
+            onCreateSession={onCreateSession}
+            onStartComfyUI={onStartComfyUI}
+            onStopComfyUI={onStopComfyUI}
+            onStartSessionTunnel={onStartSessionTunnel}
+            onStopSessionTunnel={onStopSessionTunnel}
+            onToggleOutputSync={onToggleOutputSync}
+            onSyncOutputsNow={onSyncOutputsNow}
+            onDeleteSession={onDeleteSession}
+          />
         )}
 
         {tab === 'gallery' && (
-          <div>
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16 }}>
-              <h2 style={{ margin: 0 }}>AI_Studio 成品图库（统一归档在 acc1 主仓）</h2>
-              <button className="btn btn-sm" style={{ flex: '0 0 auto' }} onClick={refreshOutputsOnly}>刷新图库</button>
-            </div>
-            <div className="gallery">
-              {outputs.map((o) => (
-                <div className="img-card" key={o.id} onClick={() => setLightbox(o)}>
-                  <img src={`/api/drive/file/${o.id}`} alt={o.name} loading="lazy" />
-                  <div className="img-meta">
-                    <div style={{ color: 'var(--text)' }}>{o.name}</div>
-                    <div>{o.day} · {fmtBytes(o.size_bytes)}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+          <GalleryTab
+            outputs={outputs}
+            refreshOutputsOnly={refreshOutputsOnly}
+            onSelectLightbox={setLightbox}
+          />
         )}
       </main>
 
-      {renameTarget && (
-        <div className="modal-backdrop" onClick={() => setRenameTarget(null)}>
-          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={onConfirmRename}>
-            <h3>重命名模型文件</h3>
-            <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 12 }}>
-              所在目录：models/{renameTarget.category}
-            </div>
-            <div className="field">
-              <label>新文件名</label>
-              <input value={renameValue} onChange={(e) => setRenameValue(e.target.value)} required autoFocus />
-            </div>
-            {modelOpErr && <div className="err-text">{modelOpErr}</div>}
-            <div className="row" style={{ marginTop: 14 }}>
-              <button type="button" className="btn" onClick={() => setRenameTarget(null)}>取消</button>
-              <button type="submit" className="btn btn-primary">确认重命名</button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {moveTarget && (
-        <div className="modal-backdrop" onClick={() => setMoveTarget(null)}>
-          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={onConfirmMove}>
-            <h3>移动模型分类</h3>
-            <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 12, wordBreak: 'break-all' }}>
-              文件：{moveTarget.name}
-            </div>
-            <div className="field">
-              <label>目标目录</label>
-              <select value={moveCategory} onChange={(e) => setMoveCategory(e.target.value)}>
-                {MODEL_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>models/{c}</option>
-                ))}
-              </select>
-            </div>
-            {modelOpErr && <div className="err-text">{modelOpErr}</div>}
-            <div className="row" style={{ marginTop: 14 }}>
-              <button type="button" className="btn" onClick={() => setMoveTarget(null)}>取消</button>
-              <button type="submit" className="btn btn-primary">确认移动</button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {cfgModal && (
-        <div className="modal-backdrop" onClick={() => setCfgModal(false)}>
-          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={onSaveConfig}>
-            <h3>转发公网地址设置</h3>
-            <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 12 }}>
-              Colab 容器内的反向隧道代理将主动回连到此地址（支持 IP:端口 或反代后的 HTTPS 域名）。
-            </div>
-            <div className="field">
-              <label>公网地址 (public_url)</label>
-              <input
-                value={cfgPublicUrl}
-                onChange={(e) => setCfgPublicUrl(e.target.value)}
-                placeholder="例如 http://1.2.3.4:7865 或 https://colab.example.com"
-              />
-            </div>
-            {cfgMsg && <div className={cfgMsg.includes('成功') ? 'ok-text' : 'err-text'}>{cfgMsg}</div>}
-            <div className="row" style={{ marginTop: 14 }}>
-              <button type="button" className="btn" onClick={() => setCfgModal(false)}>取消</button>
-              <button type="submit" className="btn btn-primary">保存配置</button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {pwModal && (
-        <div className="modal-backdrop" onClick={() => setPwModal(false)}>
-          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={onChangePassword}>
-            <h3>修改管理员密码</h3>
-            <div className="field">
-              <label>原密码</label>
-              <input type="password" value={pwForm.old_password} onChange={(e) => setPwForm({ ...pwForm, old_password: e.target.value })} required />
-            </div>
-            <div className="field">
-              <label>新密码（至少 8 位）</label>
-              <input type="password" value={pwForm.new_password} onChange={(e) => setPwForm({ ...pwForm, new_password: e.target.value })} required />
-            </div>
-            {pwMsg && <div className={pwMsg.includes('成功') ? 'ok-text' : 'err-text'}>{pwMsg}</div>}
-            <div className="row" style={{ marginTop: 14 }}>
-              <button type="button" className="btn" onClick={() => setPwModal(false)}>取消</button>
-              <button type="submit" className="btn btn-primary">保存新密码</button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {oauthModal && (
-        <div className="modal-backdrop" onClick={() => setOauthModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>添加 / 重登 Google 算力账号</h3>
-            <div className="field">
-              <label>账号别名（如 acc3）</label>
-              <input value={oauthAcc} onChange={(e) => setOauthAcc(e.target.value)} />
-            </div>
-            <button className="btn btn-primary" style={{ width: '100%', marginBottom: 12 }} onClick={onStartOAuth}>
-              1. 获取 Google OAuth 授权链接
-            </button>
-            {oauthUrl && (
-              <div className="field">
-                <label>点击打开链接（建议无痕窗口登录目标 Google 账号）</label>
-                <a href={oauthUrl} target="_blank" rel="noreferrer" style={{ color: '#818cf8', wordBreak: 'break-all', fontSize: 13 }}>
-                  {oauthUrl}
-                </a>
-              </div>
-            )}
-            <div className="field">
-              <label>2. 粘贴浏览器返回的授权码</label>
-              <input value={oauthCode} onChange={(e) => setOauthCode(e.target.value)} placeholder="粘贴授权码..." />
-            </div>
-            {oauthMsg && <div className={oauthMsg.includes('成功') ? 'ok-text' : 'err-text'}>{oauthMsg}</div>}
-            <div className="row" style={{ marginTop: 14 }}>
-              <button className="btn" onClick={() => setOauthModal(false)}>关闭</button>
-              <button className="btn btn-primary" onClick={onCompleteOAuth} disabled={!oauthCode}>完成登录</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {lightbox && (
-        <div className="modal-backdrop" onClick={() => setLightbox(null)}>
-          <div className="modal" style={{ maxWidth: 820 }} onClick={(e) => e.stopPropagation()}>
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-              <strong>{lightbox.name}</strong>
-              <div className="row" style={{ flex: '0 0 auto' }}>
-                <a className="btn btn-sm btn-primary" href={`/api/drive/file/${lightbox.id}`} download={lightbox.name}>下载原图</a>
-                <button className="btn btn-sm" onClick={() => setLightbox(null)}>关闭</button>
-              </div>
-            </div>
-            <img src={`/api/drive/file/${lightbox.id}`} alt={lightbox.name} style={{ width: '100%', borderRadius: 8 }} />
-          </div>
-        </div>
-      )}
+      <Modals
+        renameTarget={renameTarget}
+        setRenameTarget={setRenameTarget}
+        renameValue={renameValue}
+        setRenameValue={setRenameValue}
+        onConfirmRename={onConfirmRename}
+        moveTarget={moveTarget}
+        setMoveTarget={setMoveTarget}
+        moveCategory={moveCategory}
+        setMoveCategory={setMoveCategory}
+        onConfirmMove={onConfirmMove}
+        modelOpErr={modelOpErr}
+        cfgModal={cfgModal}
+        setCfgModal={setCfgModal}
+        cfgPublicUrl={cfgPublicUrl}
+        setCfgPublicUrl={setCfgPublicUrl}
+        cfgMsg={cfgMsg}
+        onSaveConfig={onSaveConfig}
+        pwModal={pwModal}
+        setPwModal={setPwModal}
+        pwForm={pwForm}
+        setPwForm={setPwForm}
+        pwMsg={pwMsg}
+        onChangePassword={onChangePassword}
+        oauthModal={oauthModal}
+        setOauthModal={setOauthModal}
+        oauthAcc={oauthAcc}
+        setOauthAcc={setOauthAcc}
+        oauthUrl={oauthUrl}
+        oauthCode={oauthCode}
+        setOauthCode={setOauthCode}
+        oauthMsg={oauthMsg}
+        onStartOAuth={onStartOAuth}
+        onCompleteOAuth={onCompleteOAuth}
+        lightbox={lightbox}
+        setLightbox={setLightbox}
+      />
     </div>
   )
 }
+
