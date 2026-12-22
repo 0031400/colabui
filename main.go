@@ -1288,6 +1288,11 @@ func main() {
 	// Static React SPA from web/dist + authenticated ComfyUI root-path fallback (/ws, /api/prompt, /assets/...)
 	distDir := filepath.Join(baseDir, "web", "dist")
 	fileServer := http.FileServer(http.Dir(distDir))
+	mux.HandleFunc("GET /privacy", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(privacyPolicyHTML))
+	})
+
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		clean := filepath.Clean(r.URL.Path)
 		if clean != "/" {
@@ -1334,3 +1339,93 @@ func main() {
 	}
 	log.Printf("ColabUI server exited cleanly.")
 }
+
+const privacyPolicyHTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>隐私权政策 - ColabUI Studio</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.75;
+      color: #1f2328;
+      background: #f6f8fa;
+    }
+    @media (prefers-color-scheme: dark) {
+      body { color: #e6edf3; background: #0d1117; }
+      main { background: #161b22 !important; border-color: #30363d !important; }
+      .muted { color: #8b949e !important; }
+      hr { border-color: #30363d !important; }
+    }
+    main {
+      max-width: 780px;
+      margin: 36px auto;
+      padding: 36px 40px;
+      background: #fff;
+      border: 1px solid #d0d7de;
+      border-radius: 12px;
+    }
+    h1 { margin: 0 0 6px; font-size: 26px; }
+    h2 { margin: 28px 0 8px; font-size: 17px; }
+    p, li { font-size: 14.5px; }
+    ul { padding-left: 22px; margin: 8px 0; }
+    .muted { color: #57606a; font-size: 13px; }
+    hr { border: none; border-top: 1px solid #e5e7eb; margin: 28px 0; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; padding: 1px 5px; border-radius: 4px; background: rgba(128,128,128,.14); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>隐私权政策（Privacy Policy）</h1>
+    <div class="muted">应用名称：ColabUI Studio · 最后更新：2026 年 12 月 22 日</div>
+
+    <p>ColabUI Studio 是一款自托管的个人/团队工作台应用，用于管理用户本人授权的 Google Colab 会话、ComfyUI 任务、Faster-Whisper 语音转写以及关联的 Google Drive 文件。本政策说明我们如何访问、使用、存储和保护您的数据。</p>
+
+    <h2>1. 我们访问与收集的数据</h2>
+    <p>仅在您主动完成 Google OAuth 2.0 授权后，本应用会在完成您所发起操作所需的最小范围内访问以下数据：</p>
+    <ul>
+      <li><strong>账号基本信息</strong>：您的 Google 邮箱地址，仅用于在面板中标识和管理您绑定的多个账号。</li>
+      <li><strong>Google Colab 状态与会话管理</strong>：算力余额、活跃会话列表，以及由您主动发起的创建/停止/保活/运行任务操作。</li>
+      <li><strong>Google Drive 文件（仅限应用仓库目录）</strong>：在您明确授权后，用于管理 <code>AI_Studio/</code> 目录下的模型、工作流、插件压缩包、生成输出与 Whisper 缓存文件（上传、下载、重命名、移动、删除及配额查询）。</li>
+      <li><strong>本地媒体与转写文本</strong>：您在语音转写功能中上传的临时音视频文件仅用于完成当次转写任务，任务完成后自动清理；生成的文本/字幕保存在您自托管的服务器本地。</li>
+    </ul>
+
+    <h2>2. 数据使用方式</h2>
+    <ul>
+      <li>所有从 Google API 获取的数据<strong>仅用于执行您本人主动触发的功能</strong>（如启动会话、同步模型、存档输出或管理文件）。</li>
+      <li>我们<strong>不会</strong>将您的 Google 数据用于广告投放、画像分析、训练第三方模型，也<strong>不会</strong>出售、出租或共享给任何第三方。</li>
+    </ul>
+
+    <h2>3. 数据存储与安全</h2>
+    <ul>
+      <li>OAuth 授权凭证与会话状态仅保存在该自托管服务器的受限本地目录中（按账号隔离存储，仅管理员进程可读写），不会向浏览器前端明文返回或传输给第三方。</li>
+      <li>Colab 运行时仅在单次上传/下载时按需获取短期访问令牌（<code>access_token</code>），不保存您的长期 Refresh Token。</li>
+      <li>Web 管理面板需经管理员账号登录鉴权后方可访问，本隐私权政策页面为公开只读页面。</li>
+    </ul>
+
+    <h2>4. 数据保留与删除</h2>
+    <ul>
+      <li>您可以随时前往 <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">Google 账号权限管理页面</a> 撤销本应用的授权，撤销后应用将立即无法访问您的 Google 数据。</li>
+      <li>您也可以在应用内或服务器本地直接删除对应账号的授权凭证目录与已保存的转写文本。</li>
+    </ul>
+
+    <h2>5. 遵守 Google API 服务用户数据政策</h2>
+    <p>ColabUI Studio 对从 Google API 获取的信息的使用与传输，均严格遵守 <em>Google API Services User Data Policy</em>（包括其中的 <strong>Limited Use / 限制使用</strong> 要求）。</p>
+
+    <hr />
+    <h2>Privacy Policy Summary (English)</h2>
+    <p>ColabUI Studio is a self-hosted workspace tool for managing user-authorized Google Colab sessions, ComfyUI workflows, Faster-Whisper transcription jobs, and files inside the user's Google Drive (<code>AI_Studio/</code> folder).</p>
+    <ul>
+      <li><strong>Data Accessed:</strong> Account email (for identifying connected accounts), Colab session/usage status, and Google Drive files/quota solely within user-initiated operations.</li>
+      <li><strong>Use &amp; Sharing:</strong> Google user data is used strictly to perform actions requested by the user. We never sell, rent, advertise with, or transfer Google user data to third parties.</li>
+      <li><strong>Storage &amp; Deletion:</strong> OAuth credentials remain exclusively on the self-hosted server in isolated, restricted directories. Users may revoke access at any time via <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">Google Account Permissions</a> or remove local credential files.</li>
+      <li><strong>Limited Use:</strong> ColabUI Studio's use and transfer of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements.</li>
+    </ul>
+  </main>
+</body>
+</html>
+`
