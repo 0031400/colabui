@@ -251,12 +251,14 @@ export default function ModelsTab({
                 {isUserMode ? '远程直链下载（直传我的模型库）' : '远程直链离线下载（Colab CPU 直传内置主仓）'}
               </h2>
               <div className="row field">
-                <div>
-                  <label>{isUserMode ? '执行下载账号（免费 CPU）' : '执行下载账号'}</label>
-                  <select value={dl.account} onChange={(e) => setDl({ ...dl, account: e.target.value, sid: '' })}>
-                    {accounts.map((a: any) => <option key={a.name} value={a.name}>{a.name}</option>)}
-                  </select>
-                </div>
+                {isUserMode && (
+                  <div>
+                    <label>执行下载账号（免费 CPU）</label>
+                    <select value={dl.account} onChange={(e) => setDl({ ...dl, account: e.target.value, sid: '' })}>
+                      {accounts.map((a: any) => <option key={a.name} value={a.name}>{a.name}</option>)}
+                    </select>
+                  </div>
+                )}
                 {!isUserMode && (
                   <div>
                     <label>指定会话（可选）</label>
